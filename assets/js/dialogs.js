@@ -148,7 +148,9 @@
                   h('div', { class: 'cand-sub' }, h('bdi', { text: [p.type, p.address].filter(Boolean).join(' · ') })),
                   p.sab ? h('div', { style: { 'margin-top': '6px' } }, h('span', { class: 'tag tag-plain', text: t('biz.sab') })) : null),
                 h('button', { class: 'btn btn-sm', type: 'button', onclick: function () { state.picked = null; state.candidates = null; drawPick(); } }, t('biz.change'))),
-              p.sab ? h('p', { class: 'small', style: { 'margin-bottom': '14px' }, text: t('biz.sab.note') }) : null);
+              // Google gives no map point for most businesses that hide their address.
+              typeof p.lat !== 'number' ? h('p', { class: 'small', id: 'biz-nopoint', style: { 'margin-bottom': '14px' }, text: t('biz.nopoint.note') })
+                : (p.sab ? h('p', { class: 'small', style: { 'margin-bottom': '14px' }, text: t('biz.sab.note') }) : null));
             return;
           }
           var q = h('input', { class: 'input', id: 'biz-search', type: 'text', maxlength: '300', placeholder: t('biz.search.ph'), autofocus: 'autofocus',

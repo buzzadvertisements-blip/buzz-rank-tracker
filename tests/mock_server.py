@@ -106,7 +106,8 @@ def place_json(p, fields, prefix="places."):
         out["formattedAddress"] = "" if p["sab"] else "רחוב הבדיקה %d, תל אביב-יפו, ישראל" % (abs(hash(p["id"])) % 90 + 1)
     if want("shortFormattedAddress"):
         out["shortFormattedAddress"] = "" if p["sab"] else "רחוב הבדיקה, תל אביב-יפו"
-    if want("location"):
+    # Like the real API: a pure service-area business comes back with no address and no map point.
+    if want("location") and not p["sab"]:
         out["location"] = {"latitude": p["lat"], "longitude": p["lng"]}
     if want("googleMapsUri"):
         out["googleMapsUri"] = "https://maps.google.com/?cid=" + str(abs(hash(p["id"])) % 10**12)

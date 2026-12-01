@@ -167,10 +167,21 @@
   }
 
   // ── New-scan preview: the planned grid and a draggable centre pin ───────────
+  function onDraftClick(e) {
+    if (draftState && draftState.onMove) draftState.onMove({ lat: core.round6(e.latlng.lat), lng: core.round6(e.latlng.lng) });
+  }
   function showDraft(draft, onMove) {
     draftLayer.clearLayers();
+    map.off('click', onDraftClick);
+    map.getContainer().classList.remove('picking');
     draftState = draft ? { draft: draft, onMove: onMove } : null;
     if (!draft) return;
+    if (!draft.center) {
+      // No centre yet (the business has no point on the map): the next click on the map chooses it.
+      map.on('click', onDraftClick);
+      map.getContainer().classList.add('picking');
+      return [];
+    }
     var pts = core.generateGrid(draft.center.lat, draft.center.lng, draft.gridSize, draft.spacingKm);
     pts.forEach(function (p) {
       L.marker([p.lat, p.lng], {
@@ -190,6 +201,7 @@
     return pts;
   }
   function fitDraft(draft) {
+    if (!draft || !draft.center) return;
     fitPoints(core.generateGrid(draft.center.lat, draft.center.lng, draft.gridSize, draft.spacingKm));
   }
 

@@ -42,7 +42,18 @@
     var p = S.places[placeId];
     return (p && p.name) || '';
   }
-  function centerLabel(sc) { return (sc.center && sc.center.label) || t('scan.center.biz'); }
+  // Google returns no map point for a business that shows no address (most
+  // service-area businesses), so "the business location" is not always a place.
+  function hasPoint(b) { return !!b && typeof b.lat === 'number' && typeof b.lng === 'number'; }
+  // Where a scan's grid was centred, wrapped so it reads correctly inside right-to-left text.
+  function centerLabel(sc) {
+    var label = sc.center && sc.center.label;
+    if (!label) {
+      label = hasPoint(bizById(sc.businessId)) ? t('scan.center.biz')
+        : sc.center.lat.toFixed(4) + ', ' + sc.center.lng.toFixed(4);
+    }
+    return '⁨' + label + '⁩';
+  }
   function metaLine(sc) {
     return t('res.meta', { g: sc.gridSize, s: i18n.fmtDistance(sc.spacingKm), n: sc.points.length });
   }
@@ -149,7 +160,7 @@
       mapview.clearScan();
       mapview.showBusiness(bizById(S.draft.bizId));
       mapview.showDraft(S.draft, onDraftPinMoved);
-      if (fit) mapview.fitDraft(S.draft);
+      if (fit && S.draft.center) mapview.fitDraft(S.draft);
       mapview.setRankAttribution(false);
       renderGhost();
       return;
@@ -160,7 +171,7 @@
     if (!sc) {
       mapview.clearScan();
       mapview.setRankAttribution(false);
-      if (fit && b && typeof b.lat === 'number') mapview.setView(b.lat, b.lng, 13);
+      if (fit && hasPoint(b)) mapview.setView(b.lat, b.lng, 13);
       renderGhost();
       return;
     }
@@ -466,22 +477,24 @@
 
     var LIMIT = 25;
     var rows = comp.rows.slice(0, LIMIT);
-    var table = h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'comp-table' },
-      h('thead', null, h('tr', null,
-        h('th', { text: t('comp.col.name') }), h('th', { class: 'n', text: t('comp.col.avg') }),
-        h('th', { class: 'n', text: t('comp.col.app') }), h('th', { class: 'n', text: t('comp.col.top3') }),
-        h('th', { class: 'n', text: t('comp.col.rating') }))),
-      h('tbody', null, rows.map(function (r) {
+    // Real business names run long, so the name gets a line of its own above the
+    // numbers ("stack"). The roles keep it a table for screen readers.
+    var table = h('div', { class: 'table-wrap' }, h('table', { class: 'data stack', id: 'comp-table', role: 'table' },
+      h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' },
+        h('th', { role: 'columnheader', text: t('comp.col.name') }), h('th', { class: 'n', role: 'columnheader', text: t('comp.col.avg') }),
+        h('th', { class: 'n', role: 'columnheader', text: t('comp.col.app') }), h('th', { class: 'n', role: 'columnheader', text: t('comp.col.top3') }),
+        h('th', { class: 'n', role: 'columnheader', text: t('comp.col.rating') }))),
+      h('tbody', { role: 'rowgroup' }, rows.map(function (r) {
         var info = S.places[r.placeId] || {};
         var name = nameOf(r);
-        return h('tr', { class: (r.isTarget ? 'you' : '') + (S.ghostIdx === r.idx ? ' sel' : '') },
-          h('td', null, r.isTarget ? h('strong', null, h('bdi', { text: name })) :
+        return h('tr', { role: 'row', class: (r.isTarget ? 'you' : '') + (S.ghostIdx === r.idx ? ' sel' : '') },
+          h('td', { role: 'cell' }, r.isTarget ? h('strong', null, h('bdi', { text: name })) :
             h('button', { class: 'link-btn', type: 'button', title: t('comp.show', { name: name }),
               onclick: function () { S.ghostIdx = r.idx; drawMap(false); renderPanel(); } }, h('bdi', { text: name }))),
-          h('td', { class: 'n', text: i18n.fmtNum(r.avgRank, 1) }),
-          h('td', { class: 'n', text: r.appearances + '/' + comp.points }),
-          h('td', { class: 'n', text: i18n.fmtPct(r.top3Pct) }),
-          h('td', { class: 'n' }, typeof info.rating === 'number'
+          h('td', { class: 'n', role: 'cell', text: i18n.fmtNum(r.avgRank, 1) }),
+          h('td', { class: 'n', role: 'cell', text: r.appearances + '/' + comp.points }),
+          h('td', { class: 'n', role: 'cell', text: i18n.fmtPct(r.top3Pct) }),
+          h('td', { class: 'n', role: 'cell' }, typeof info.rating === 'number'
             ? h('bdi', { dir: 'ltr', text: i18n.fmtNum(info.rating, 1) + (typeof info.reviews === 'number' ? ' · ' + i18n.fmtNum(info.reviews) : '') })
             : '–'));
       }))));
@@ -587,12 +600,19 @@
   }
 
   // ── New-scan form ───────────────────────────────────────────────────────────
+  // Where the map opens while a business has no point and no centre has been chosen yet.
+  var REGION_VIEWS = { IL: [31.6, 34.9, 8], US: [39.5, -98.35, 4] };
+
   function openDraft(b) {
     var last = scansOf(b.id)[0];
-    var hasPoint = typeof b.lat === 'number' && typeof b.lng === 'number';
-    var center = last ? { lat: last.center.lat, lng: last.center.lng, label: last.center.label, isBiz: false }
-      : { lat: hasPoint ? b.lat : 32.0853, lng: hasPoint ? b.lng : 34.7818, label: '', isBiz: true };
-    if (last && hasPoint && Math.abs(last.center.lat - b.lat) < 1e-6 && Math.abs(last.center.lng - b.lng) < 1e-6) { center.isBiz = true; center.label = ''; }
+    var point = hasPoint(b);
+    var recent = (b.centers || [])[0];
+    var center;
+    if (last) center = { lat: last.center.lat, lng: last.center.lng, label: last.center.label, isBiz: false };
+    else if (point) center = { lat: b.lat, lng: b.lng, label: '', isBiz: true };
+    else if (recent) center = { lat: recent.lat, lng: recent.lng, label: recent.label, isBiz: false };
+    else center = null; // no point on the map and nothing chosen before: the person picks one
+    if (last && point && Math.abs(last.center.lat - b.lat) < 1e-6 && Math.abs(last.center.lng - b.lng) < 1e-6) { center.isBiz = true; center.label = ''; }
     S.draft = {
       bizId: b.id,
       keywords: [],
@@ -605,6 +625,10 @@
     };
     S.shareOpen = false;
     renderPanel(); drawMap(true); renderLegend();
+    if (!center) {
+      var view = REGION_VIEWS[b.region];
+      if (view) mapview.setView(view[0], view[1], view[2]);
+    }
   }
 
   function closeDraft() {
@@ -612,11 +636,13 @@
     renderPanel(); drawMap(true); renderLegend();
   }
 
+  // The centre pin was dragged, or the map was clicked while no centre was set.
   function onDraftPinMoved(ll) {
     if (!S.draft) return;
+    var first = !S.draft.center;
     S.draft.center = { lat: ll.lat, lng: ll.lng, label: t('scan.center.custom'), isBiz: false };
-    S.draft.geo = null;
-    renderPanel(); drawMap(false);
+    S.draft.geo = null; S.draft.geoMsg = ''; S.draft.error = '';
+    renderPanel(); drawMap(first);
   }
 
   function draftForm() {
@@ -640,8 +666,10 @@
     }
     drawSuggest();
 
-    function setCenter(c) { d.center = c; d.geo = null; d.geoMsg = ''; renderPanel(); drawMap(true); }
-    var hasPoint = typeof b.lat === 'number' && typeof b.lng === 'number';
+    function setCenter(c) { d.center = c; d.geo = null; d.geoMsg = ''; d.error = ''; renderPanel(); drawMap(true); }
+    var point = hasPoint(b);
+    var c0 = d.center; // null until a centre is chosen for a business with no point on the map
+    function sameSpot(c) { return !!c0 && Math.abs(c.lat - c0.lat) < 1e-6 && Math.abs(c.lng - c0.lng) < 1e-6; }
     var geoInput = h('input', { class: 'input', id: 'scan-center-q', type: 'text', maxlength: '200', placeholder: t('scan.center.search.ph') });
     function runGeo() {
       var q = geoInput.value.trim(); if (!q) return;
@@ -680,24 +708,25 @@
 
       h('div', { class: 'field' },
         h('span', { class: 'field-label', id: 'center-label', text: t('scan.center') }),
+        !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' }, text: t('scan.center.needed') }) : null,
         h('div', { class: 'chips', role: 'group', 'aria-labelledby': 'center-label' },
-          hasPoint ? h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': d.center.isBiz ? 'true' : 'false',
+          point ? h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': c0 && c0.isBiz ? 'true' : 'false',
             onclick: function () { setCenter({ lat: b.lat, lng: b.lng, label: '', isBiz: true }); } }, t('scan.center.biz')) : null,
           recents.map(function (c) {
-            var on = !d.center.isBiz && Math.abs(c.lat - d.center.lat) < 1e-6 && Math.abs(c.lng - d.center.lng) < 1e-6;
+            var on = !!c0 && !c0.isBiz && sameSpot(c);
             return h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': on ? 'true' : 'false',
               onclick: function () { setCenter({ lat: c.lat, lng: c.lng, label: c.label, isBiz: false }); } }, h('bdi', { text: c.label }));
           }),
-          !d.center.isBiz && !recents.some(function (c) { return Math.abs(c.lat - d.center.lat) < 1e-6 && Math.abs(c.lng - d.center.lng) < 1e-6; })
-            ? h('span', { class: 'chip chip-btn', 'aria-pressed': 'true' }, h('bdi', { text: d.center.label || t('scan.center.custom') })) : null),
+          c0 && !c0.isBiz && !recents.some(sameSpot)
+            ? h('span', { class: 'chip chip-btn', 'aria-pressed': 'true' }, h('bdi', { text: c0.label || t('scan.center.custom') })) : null),
         h('div', { class: 'row', style: { 'margin-top': '6px' } }, geoInput,
           h('button', { class: 'btn', type: 'button', id: 'scan-center-go', onclick: runGeo }, t('scan.center.search'))),
         d.geo ? h('ul', { class: 'geo-results', id: 'geo-results' }, d.geo.map(function (r) {
           return h('li', null, h('button', { type: 'button', onclick: function () { setCenter({ lat: r.lat, lng: r.lng, label: r.label, isBiz: false }); } }, h('bdi', { text: r.label })));
         })) : null,
         d.geoMsg ? h('div', { class: 'field-error', text: d.geoMsg }) : null,
-        b.sab && d.center.isBiz ? h('div', { class: 'field-hint', id: 'sab-hint', text: t('scan.center.sab') }) : null,
-        h('div', { class: 'field-hint', text: t('scan.center.drag') })),
+        c0 && b.sab && c0.isBiz ? h('div', { class: 'field-hint', id: 'sab-hint', text: t('scan.center.sab') }) : null,
+        c0 ? h('div', { class: 'field-hint', text: t('scan.center.drag') }) : null),
 
       h('div', { class: 'row-2' },
         h('div', { class: 'field' },
@@ -737,6 +766,11 @@
     var d = S.draft, b = bizById(d.bizId);
     if (!d.keywords.length) { d.error = t('scan.needKeyword'); renderPanel(); return; }
     if (b.placeId && !hasKey()) { d.error = t('scan.needKey'); renderPanel(); return; }
+    if (!d.center) {
+      d.error = t('scan.needCenter'); renderPanel();
+      var q = $('scan-center-q'); if (q) q.focus();
+      return;
+    }
     var center = { lat: d.center.lat, lng: d.center.lng, label: d.center.isBiz ? '' : (d.center.label || t('scan.center.custom')) };
     var busy = scanner.isBusy();
     var scans = d.keywords.map(function (kw) {
@@ -1042,19 +1076,19 @@
           ] : h('p', { class: 'small', text: t('res.noData') }),
           rep.m.length ? h('div', { class: 'block' },
             h('div', { class: 'block-title', text: t('rep.top') }),
-            h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'report-table' },
-              h('thead', null, h('tr', null,
-                h('th', { text: t('comp.col.name') }), h('th', { class: 'n', text: t('comp.col.avg') }),
-                h('th', { class: 'n', text: t('comp.col.app') }), h('th', { class: 'n', text: t('comp.col.top3') }))),
-              h('tbody', null, rep.m.map(function (row) {
-                return h('tr', { class: row[4] ? 'you' : '' },
-                  h('td', null, h('bdi', { text: row[0] || t('pt.unnamed') })),
-                  h('td', { class: 'n', text: i18n.fmtNum(row[1], 1) }),
-                  h('td', { class: 'n', text: row[2] + '%' }),
-                  h('td', { class: 'n', text: row[3] + '%' }));
+            h('div', { class: 'table-wrap' }, h('table', { class: 'data stack c3', id: 'report-table', role: 'table' },
+              h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' },
+                h('th', { role: 'columnheader', text: t('comp.col.name') }), h('th', { class: 'n', role: 'columnheader', text: t('comp.col.avg') }),
+                h('th', { class: 'n', role: 'columnheader', text: t('comp.col.app') }), h('th', { class: 'n', role: 'columnheader', text: t('comp.col.top3') }))),
+              h('tbody', { role: 'rowgroup' }, rep.m.map(function (row) {
+                return h('tr', { role: 'row', class: row[4] ? 'you' : '' },
+                  h('td', { role: 'cell' }, h('bdi', { text: row[0] || t('pt.unnamed') })),
+                  h('td', { class: 'n', role: 'cell', text: i18n.fmtNum(row[1], 1) }),
+                  h('td', { class: 'n', role: 'cell', text: row[2] + '%' }),
+                  h('td', { class: 'n', role: 'cell', text: row[3] + '%' }));
               }))))) : null,
           h('p', { class: 'source' }, sc.demo ? h('span', { class: 'tag', text: t('demo.scanNote') }) : t('res.source.google')),
-          h('p', { class: 'attrib', text: t('res.center', { label: sc.center.label || (rep.c[0].toFixed(4) + ', ' + rep.c[1].toFixed(4)) }) }),
+          h('p', { class: 'attrib', text: t('res.center', { label: '⁨' + (sc.center.label || (rep.c[0].toFixed(4) + ', ' + rep.c[1].toFixed(4))) + '⁩' }) }),
           h('p', { class: 'attrib', text: t('rep.made') }))),
         h('div', { class: 'mapwrap' }, h('div', { id: 'map' }),
           h('div', { class: 'legend', id: 'legend' },
