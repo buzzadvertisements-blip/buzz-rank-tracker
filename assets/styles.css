@@ -469,6 +469,8 @@ details.more p { margin-top: 6px; }
 .cand-sub { font-size: var(--fs-xs); color: var(--ink-3); }
 .picked { border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }
 .picked-name { font-weight: 600; }
+/* the business's point, once it has been read from its Maps link */
+.point-set { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--wash); font-size: var(--fs-sm); }
 
 .set-section { padding: 14px 0; border-top: 1px solid var(--line); }
 .set-section:first-of-type { border-top: 0; padding-top: 0; }

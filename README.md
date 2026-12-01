@@ -40,7 +40,9 @@
 
 הדירוג הוא המקום של העסק ברשימה ש‑Places API מחזיר לחיפוש באזור הנקודה. זה קרוב למה שגולש רואה במפות גוגל, אבל לא תמיד זהה: גוגל מתאימה תוצאות אישית, והרשימה כאן אינה כוללת מודעות. עסקים ללא כתובת מוצגת (אזור שירות) נכללים בחיפוש.
 
-לעסק ללא כתובת מוצגת גוגל לא מחזירה נקודה על המפה, ולכן אין לו "מיקום העסק" שאפשר למרכז סביבו את הרשת. בסריקה הראשונה שלו בוחרים את המרכז: מחפשים עיר או כתובת, או לוחצים על המפה. הסריקות הבאות נפתחות על המרכז האחרון.
+לעסק ללא כתובת מוצגת הממשק של גוגל לא מחזיר נקודה על המפה. הקישור המלא של העסק במפות גוגל כן מכיל אותה, יחד עם המזהה המספרי של העסק. לכן הדרך המדויקת להוסיף עסק היא להדביק את הכתובת המלאה משורת הכתובת של מפות גוגל: האפליקציה מזהה את העסק המדויק לפי המזהה, ולוקחת מהקישור את הנקודה כשהממשק לא מחזיר אותה. לעסק עם אזור שירות זו אמצע האזור, והסריקה הראשונה נפתחת עם מרווח שמכסה אותו בערך.
+
+עסק שנוסף בשם בלבד ואין לו נקודה: בוחרים מרכז בסריקה (עיר, כתובת או לחיצה על המפה), או קובעים לו מיקום מהקישור תחת "עריכת העסק". קישור מקוצר (כזה שמתקבל מכפתור השיתוף) אינו מכיל את הפרטים האלה.
 
 ## תנאי השימוש של גוגל
 
@@ -107,7 +109,7 @@ BUZZ Rank Tracker is a local rank tracker for Google Maps. Pick a business and a
 
 It runs entirely in the browser. Ranks come from Google's Places API (New) Text Search with a location bias per grid point, using an ids-only field mask that Google does not bill. Business lookups and competitor names use the billed Pro and Enterprise tiers; the app counts those requests and stops at a monthly cap that cannot be set above Google's free allowance. Data lives in the browser (IndexedDB), the key in `localStorage`, and nothing is sent anywhere except Google and the map tile server.
 
-Google returns no map point for a business that shows no address (most service-area businesses), so such a business has no "business location" to centre a grid on. For its first scan you choose the centre: search for a city or address, or click the map. Later scans open on the last centre used.
+Google's API returns no map point for a business that shows no address (most service-area businesses). The business's full Google Maps link does carry one, next to the business's numeric id. So the most exact way to add a business is to paste the full address from the Google Maps address bar: the app picks the exact business by that id and takes its point from the link when the API gives none. For a service-area business that point is the middle of the area, and the first scan opens with a spacing that roughly covers it. A business added by name alone, with no point, gets a centre chosen per scan (a city, an address or a click on the map), or a lasting location from its link under "Edit business". Short share links do not contain these details.
 
 Without a key the app opens in a clearly labelled demo mode. To get real ranks, paste a Google Maps Platform key: a no-card demo key from <https://mapsplatform.google.com/maps-demo-key/> or a standard Cloud key with "Places API (New)" enabled.
 

@@ -396,14 +396,20 @@
     return '';
   }
 
-  // "lat,lng" typed by hand, or the @lat,lng part of a Maps link.
-  function extractLatLng(text) {
-    var s = String(text || '').trim();
-    var m = s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/) || s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
-    if (!m) return null;
-    var lat = parseFloat(m[1]), lng = parseFloat(m[2]);
+  function latLng(a, b) {
+    var lat = parseFloat(a), lng = parseFloat(b);
     if (!(lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180)) return null;
     return { lat: lat, lng: lng };
+  }
+
+  // Coordinates in a text: a Maps link's own point for the business (!3d…!4d…),
+  // else the middle of the link's map view (@lat,lng), else "lat,lng" typed by hand.
+  function extractLatLng(text) {
+    var s = String(text || '').trim();
+    var m = s.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/) ||
+      s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/) ||
+      s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+    return m ? latLng(m[1], m[2]) : null;
   }
 
   // Business name inside a full Maps link (…/maps/place/<name>/…).
@@ -411,6 +417,91 @@
     var m = String(text || '').match(/\/maps\/place\/([^/@?]+)/);
     if (!m) return '';
     try { return decodeURIComponent(m[1].replace(/\+/g, ' ')).trim(); } catch (e) { return ''; }
+  }
+
+  // Google's numeric id for a business ("cid"), as a decimal string. A Maps link
+  // carries it in hex (…!1s0x…:0x<cid>…); the Places API puts the same number in
+  // the place's own link (…?cid=<cid>). It is larger than a JavaScript number holds.
+  function hexToDecimal(hex) {
+    var digits = [0]; // little-endian decimal digits
+    for (var i = 0; i < hex.length; i++) {
+      var carry = parseInt(hex.charAt(i), 16);
+      for (var j = 0; j < digits.length; j++) {
+        var v = digits[j] * 16 + carry;
+        digits[j] = v % 10; carry = Math.floor(v / 10);
+      }
+      while (carry) { digits.push(carry % 10); carry = Math.floor(carry / 10); }
+    }
+    return digits.reverse().join('');
+  }
+  function extractCid(text) {
+    var s = String(text || '');
+    var m = s.match(/!1s0x[0-9a-f]{1,16}:0x([0-9a-f]{1,16})(?![0-9a-f])/i);
+    if (m) return hexToDecimal(m[1]);
+    m = s.match(/[?&](?:cid|ludocid)=(\d{1,20})(?!\d)/);
+    return m ? m[1].replace(/^0+(?=\d)/, '') : '';
+  }
+
+  // Rough width, in km, of what a Maps view at this zoom shows of a business.
+  function spanKmAt(zoom, lat) {
+    var metresPerPixel = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+    return Math.round(560 * metresPerPixel / 100) / 10;
+  }
+
+  // Everything the app can use from a full Google Maps link to one business:
+  //   …/maps/place/<name>/@<lat>,<lng>,<zoom>z/data=…!1s0x…:0x<cid>…!3d<lat>!4d<lng>…
+  // point  the business's own point, present even when its profile shows no address
+  //        (for a service-area business it is the middle of the service area)
+  // view   where the map was looking, used only to search near the right place
+  // cid    Google's numeric id for the business
+  // spanKm a rough size of the area Google framed for the business, taken from the
+  //        zoom and only while the view is still centred on the business
+  function parseMapsLink(text) {
+    var s = String(text || '').trim();
+    // With or without "https://" in front, as long as it is one unbroken address.
+    var isLink = /^\S+$/.test(s) && (/^https?:\/\//i.test(s) || /^(www\.|maps\.)?google\.[a-z.]{2,6}\//i.test(s));
+    var out = { isLink: isLink, name: '', point: null, view: null, cid: '', spanKm: null };
+    if (!isLink) return out;
+    out.name = extractPlaceName(s);
+    out.cid = extractCid(s);
+    var p = s.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/);
+    if (p) out.point = latLng(p[1], p[2]);
+    var v = s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)(?:,(\d{1,2}(?:\.\d+)?)z)?/);
+    if (v) {
+      out.view = latLng(v[1], v[2]);
+      var zoom = v[3] ? parseFloat(v[3]) : NaN;
+      if (out.view && out.point && zoom >= 3 && zoom <= 21 &&
+          Math.abs(out.view.lat - out.point.lat) < 5e-4 && Math.abs(out.view.lng - out.point.lng) < 5e-4) {
+        out.spanKm = spanKmAt(zoom, out.point.lat);
+      }
+    }
+    return out;
+  }
+
+  // The cid inside the link the Places API returns for a place.
+  function cidOfUri(uri) {
+    var m = String(uri || '').match(/[?&]cid=(\d{1,20})(?!\d)/);
+    return m ? m[1].replace(/^0+(?=\d)/, '') : '';
+  }
+
+  // Which of the two built-in markets a point falls in: 'IL', 'US' or '' (neither).
+  function marketForPoint(lat, lng) {
+    if (lat >= 29.3 && lat <= 33.5 && lng >= 34.2 && lng <= 35.95) return 'IL';
+    if (lat >= 24.3 && lat <= 49.5 && lng >= -125 && lng <= -66.5) return 'US';   // contiguous states
+    if (lat >= 51 && lat <= 71.6 && lng >= -170 && lng <= -129.9) return 'US';    // Alaska
+    if (lat >= 18.8 && lat <= 22.4 && lng >= -160.5 && lng <= -154.7) return 'US'; // Hawaii
+    return '';
+  }
+
+  // First-scan spacing for a business whose area is wide (a service area, usually):
+  // the widest spacing on offer whose grid still fits inside the area. Returns null
+  // when the ordinary default (1 km) already suits.
+  function suggestSpacingKm(spanKm, gridSize, options) {
+    if (!(spanKm > 0) || !(gridSize > 1)) return null;
+    var fit = spanKm / (gridSize - 1);
+    var best = null;
+    (options || []).forEach(function (o) { if (o > 1 && o <= fit && (best === null || o > best)) best = o; });
+    return best;
   }
 
   // ── Checking records that come from a backup file ───────────────────────────
@@ -470,6 +561,8 @@
     buildReport: buildReport, encodeReport: encodeReport, decodeReport: decodeReport, scanFromReport: scanFromReport, sanitizeReport: sanitizeReport,
     uid: uid, usageMonth: usageMonth, normKeyword: normKeyword,
     extractPlaceId: extractPlaceId, extractLatLng: extractLatLng, extractPlaceName: extractPlaceName,
+    extractCid: extractCid, cidOfUri: cidOfUri, parseMapsLink: parseMapsLink,
+    marketForPoint: marketForPoint, suggestSpacingKm: suggestSpacingKm,
     clamp: clamp, round6: round6
   };
 });

@@ -76,6 +76,14 @@ def build_world():
 WORLD = build_world()
 BY_ID = {p["id"]: p for p in WORLD}
 
+# Google's numeric id for a business. It appears in decimal in the link the API
+# returns and in hex in a Maps link, and is too large for a JavaScript number.
+TARGET_CID = 13868619799487371660
+
+
+def cid_of(p):
+    return TARGET_CID if p["id"] == TARGET_ID else 10 ** 18 + WORLD.index(p)
+
 
 def km(lat1, lng1, lat2, lng2):
     dlat = (lat2 - lat1) * 110.574
@@ -110,7 +118,7 @@ def place_json(p, fields, prefix="places."):
     if want("location") and not p["sab"]:
         out["location"] = {"latitude": p["lat"], "longitude": p["lng"]}
     if want("googleMapsUri"):
-        out["googleMapsUri"] = "https://maps.google.com/?cid=" + str(abs(hash(p["id"])) % 10**12)
+        out["googleMapsUri"] = "https://maps.google.com/?cid=%d&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXM" % cid_of(p)
     if want("primaryTypeDisplayName"):
         out["primaryTypeDisplayName"] = {"text": "מנעולן", "languageCode": "he"}
     if want("pureServiceAreaBusiness"):
