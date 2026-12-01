@@ -197,20 +197,40 @@ def run(app_port, mock_port):
         page.click("#biz-cands .cand")
         page.wait_for_selector("#biz-picked")
         check("service-area note is shown", "אזור" in page.inner_text(".modal"))
+        check("a business Google gives no map point for is explained", page.is_visible("#biz-nopoint"))
         page.fill("#biz-kw", "מנעולן")
         page.keyboard.press("Enter")
         page.click("#biz-save")
         page.wait_for_selector("#draft-form")
         check("business is saved with its Google id", state("S.businesses.some(b => b.placeId === 'ChIJtarget0000000000000000A' && !b.demo)"))
+        check("a business with no map point is saved without coordinates", state("S.businesses.find(b => !b.demo).lat") is None)
         check("new-scan form opens after adding", page.is_visible("#start-scan"))
-        check("grid preview is drawn", page.locator(".draft-dot").count() == 49 and page.locator(".pin").count() == 1)
-        shot("06-new-scan")
+        # Google returns no point for a service-area business, so there is no grid until a centre is chosen.
+        check("no grid is invented for a business without a map point",
+              state("S.draft.center") is None and page.locator(".draft-dot").count() == 0 and page.locator(".pin").count() == 0
+              and page.is_visible("#center-needed"))
+        shot("06-new-scan-needs-centre")
 
         # ── 4. a real scan against the mock API ────────────────────────────────
         post(mock + "/__reset")
         page.click("#start-scan")
         check("a scan needs a search term", "מילת חיפוש" in page.inner_text("#draft-error"))
         page.click("#draft-form .chip-btn >> text=מנעולן")
+        n_blocked = scan_count()
+        page.click("#start-scan")
+        check("a scan needs a centre when the business has no map point",
+              "מרכז" in page.inner_text("#draft-error") and scan_count() == n_blocked and get_json(mock + "/__stats")["ids"] == 0)
+        box = page.locator("#map").bounding_box()
+        page.mouse.click(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+        page.wait_for_selector(".pin")
+        check("clicking the map chooses the centre",
+              state("S.draft.center !== null && !S.draft.center.isBiz") and page.locator(".draft-dot").count() == 49
+              and not page.is_visible("#center-needed") and not page.is_visible("#draft-error"))
+        page.fill("#scan-center-q", "32.0853, 34.7818")
+        page.click("#scan-center-go")
+        check("typed coordinates move the centre", abs(state("S.draft.center.lat") - 32.0853) < 1e-6 and abs(state("S.draft.center.lng") - 34.7818) < 1e-6)
+        check("grid preview is drawn", page.locator(".draft-dot").count() == 49 and page.locator(".pin").count() == 1)
+        shot("06-new-scan")
         page.select_option("#scan-grid", "5")
         check("plan updates with the grid size", "25" in page.inner_text("#scan-plan"))
         n_before = scan_count()
@@ -233,6 +253,17 @@ def run(app_port, mock_port):
         avg = sum((r if r > 0 else 21) for r in expected) / 25.0
         check("average rank is computed correctly", page.inner_text("#avg-rank") == ("%.1f" % avg), page.inner_text("#avg-rank"))
         shot("08-scan-done")
+        check("the scan states the centre that was chosen", "32.08530, 34.78180" in page.inner_text("#panel"))
+        # A scan saved without a centre name, for a business with no map point, must not claim "business location".
+        page.evaluate("() => { const S = BRT.app.state; S.scans.find(s => s.id === S.scanId).center.label = ''; }")
+        page.click("#tab-points")
+        page.click("#tab-summary")
+        head = page.inner_text("#panel")
+        check("an unnamed centre falls back to coordinates when the business has no map point",
+              "32.0853, 34.7818" in head and "מיקום העסק" not in head, head[:160])
+        page.evaluate("() => { const S = BRT.app.state; S.scans.find(s => s.id === S.scanId).center.label = '32.08530, 34.78180'; }")
+        page.click("#tab-points")
+        page.click("#tab-summary")
 
         page.click("#tab-competitors")
         names = page.inner_text("#comp-table")
@@ -283,7 +314,8 @@ def run(app_port, mock_port):
         check("deep scan ranks match the API beyond position 20", [p["rank"] for p in sc["points"]] == expected60 and max(expected60) > 20, expected60)
         stats = get_json(mock + "/__stats")
         check("deep scan pages only as far as needed", 9 < stats["ids"] <= 27, stats)
-        check("custom centre is remembered for the business", state("S.businesses.find(b => !b.demo).centers.length") == 1)
+        check("named centres are remembered for the business, newest first",
+              state("S.businesses.find(b => !b.demo).centers.length") == 2 and "חיפה" in state("S.businesses.find(b => !b.demo).centers[0].label"))
         shot("11-deep-scan-haifa")
 
         # ── 6. things going wrong ──────────────────────────────────────────────
