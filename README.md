@@ -40,6 +40,8 @@
 
 הדירוג הוא המקום של העסק ברשימה ש‑Places API מחזיר לחיפוש באזור הנקודה. זה קרוב למה שגולש רואה במפות גוגל, אבל לא תמיד זהה: גוגל מתאימה תוצאות אישית, והרשימה כאן אינה כוללת מודעות. עסקים ללא כתובת מוצגת (אזור שירות) נכללים בחיפוש.
 
+לעסק ללא כתובת מוצגת גוגל לא מחזירה נקודה על המפה, ולכן אין לו "מיקום העסק" שאפשר למרכז סביבו את הרשת. בסריקה הראשונה שלו בוחרים את המרכז: מחפשים עיר או כתובת, או לוחצים על המפה. הסריקות הבאות נפתחות על המרכז האחרון.
+
 ## תנאי השימוש של גוגל
 
 שתי נקודות שכדאי להכיר:
@@ -104,6 +106,8 @@ tests/                  unit tests, mock services, end-to-end test
 BUZZ Rank Tracker is a local rank tracker for Google Maps. Pick a business and a search term; the app scans a grid of points around a centre you choose and shows where the business ranks at each point, who outranks it, and how that changes between scans.
 
 It runs entirely in the browser. Ranks come from Google's Places API (New) Text Search with a location bias per grid point, using an ids-only field mask that Google does not bill. Business lookups and competitor names use the billed Pro and Enterprise tiers; the app counts those requests and stops at a monthly cap that cannot be set above Google's free allowance. Data lives in the browser (IndexedDB), the key in `localStorage`, and nothing is sent anywhere except Google and the map tile server.
+
+Google returns no map point for a business that shows no address (most service-area businesses), so such a business has no "business location" to centre a grid on. For its first scan you choose the centre: search for a city or address, or click the map. Later scans open on the last centre used.
 
 Without a key the app opens in a clearly labelled demo mode. To get real ranks, paste a Google Maps Platform key: a no-card demo key from <https://mapsplatform.google.com/maps-demo-key/> or a standard Cloud key with "Places API (New)" enabled.
 
