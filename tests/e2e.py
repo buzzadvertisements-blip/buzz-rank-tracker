@@ -18,6 +18,8 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+TARGET_CID = 13868619799487371660  # the tracked business's numeric id in the mock (tests/mock_server.py)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "tests", "out")
 os.makedirs(OUT, exist_ok=True)
@@ -197,7 +199,7 @@ def run(app_port, mock_port):
         page.click("#biz-cands .cand")
         page.wait_for_selector("#biz-picked")
         check("service-area note is shown", "אזור" in page.inner_text(".modal"))
-        check("a business Google gives no map point for is explained", page.is_visible("#biz-nopoint"))
+        check("a business Google gives no map point for offers to read it from its Maps link", page.is_visible("#biz-point-q"))
         page.fill("#biz-kw", "מנעולן")
         page.keyboard.press("Enter")
         page.click("#biz-save")
@@ -317,6 +319,51 @@ def run(app_port, mock_port):
         check("named centres are remembered for the business, newest first",
               state("S.businesses.find(b => !b.demo).centers.length") == 2 and "חיפה" in state("S.businesses.find(b => !b.demo).centers[0].label"))
         shot("11-deep-scan-haifa")
+
+        # ── 5b. the business's own point, read from its Google Maps link ───────
+        # Google's API gives a service-area business no point, but the full link from
+        # the Maps address bar carries one, next to the business's numeric id in hex.
+        maps_link = ("https://www.google.com/maps/place/BUZZ+Test+Locksmith/@32.0853,34.7818,11z/data=!3m1!4b1!4m6!3m5"
+                     "!1s0x151d4ca6193b7c1f:0x%x!8m2!3d32.0853!4d34.7818!16s%%2Fg%%2F11abcdefgh?hl=en&entry=ttu" % TARGET_CID)
+        page.click("#edit-biz")
+        page.wait_for_selector("#biz-point-q")
+        page.fill("#biz-point-q", "https://maps.app.goo.gl/abc123")
+        page.click("#biz-point-go")
+        check("a short link is explained in the location field", "מקוצר" in page.inner_text("#biz-point-error"))
+        page.fill("#biz-point-q", "https://www.google.com/maps/place/BUZZ+Test+Locksmith/@32.0853,34.7818,11z")
+        page.click("#biz-point-go")
+        check("the map view alone is not taken for the business's point",
+              page.is_visible("#biz-point-error") and page.locator("#biz-point-set").count() == 0)
+        page.fill("#biz-point-q", maps_link.replace("0x%x" % TARGET_CID, "0x1234abcd"))
+        page.click("#biz-point-go")
+        check("a link to a different business is refused", "עסק אחר" in page.inner_text("#biz-point-error"))
+        page.fill("#biz-point-q", maps_link)
+        page.click("#biz-point-go")
+        page.wait_for_selector("#biz-point-set")
+        check("the business's point is read from its Maps link", "32.08530, 34.78180" in page.inner_text("#biz-point-set"))
+        shot("11b-point-from-link")
+        page.click("#biz-save")
+        page.wait_for_function("() => !document.querySelector('#biz-save')")
+        page.wait_for_function("() => typeof BRT.app.state.businesses.find(b => !b.demo).lat === 'number'")
+        saved = state("S.businesses.find(b => !b.demo)")
+        check("the point from the link is saved with the business",
+              abs(saved["lat"] - 32.0853) < 1e-6 and abs(saved["lng"] - 34.7818) < 1e-6 and saved["pointSource"] == "link", saved.get("pointSource"))
+        check("the size of the area the link showed is kept", 30 < saved["spanKm"] < 45, saved.get("spanKm"))
+        page.click("#new-scan")
+        check("the business location is now offered as a grid centre",
+              page.locator("#draft-form .chip-btn >> text=מיקום העסק").count() == 1)
+        page.click("#draft-form .form-title button")
+        # a scan made elsewhere and saved without a centre name is not relabelled "business location"
+        haifa_label = state("S.scans.find(s => s.id === S.scanId).center.label")
+        page.evaluate("() => { const S = BRT.app.state; S.scans.find(s => s.id === S.scanId).center.label = ''; }")
+        page.click("#tab-points")
+        page.click("#tab-summary")
+        head = page.inner_text("#panel")
+        check("an unnamed centre away from the business's point shows coordinates",
+              "32.8191" in head and "מיקום העסק" not in head, head[:160])
+        page.evaluate("(l) => { const S = BRT.app.state; S.scans.find(s => s.id === S.scanId).center.label = l; }", haifa_label)
+        page.click("#tab-points")
+        page.click("#tab-summary")
 
         # ── 6. things going wrong ──────────────────────────────────────────────
         page.click("#new-scan")
@@ -490,6 +537,54 @@ def run(app_port, mock_port):
               and p2.evaluate("BRT.app.state.scans.length") >= total)
         check("the other browser has no key until one is connected", p2.evaluate("BRT.store.getSettings().apiKey") == "")
         ctx2.close()
+
+        # ── 8b. adding a business straight from its Maps link ──────────────────
+        ctx3 = browser.new_context(viewport={"width": 1440, "height": 860}, locale="he-IL")
+        ctx3.add_init_script(init)
+        p3 = ctx3.new_page()
+        p3_problems = []
+        p3.on("console", lambda m: p3_problems.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text else None)
+        p3.on("pageerror", lambda e: p3_problems.append("pageerror: " + str(e)))
+        p3.goto(base)
+        p3.wait_for_selector('html[data-ready="1"]')
+        p3.evaluate("BRT.store.saveSettings({ apiKey: 'TEST-KEY-OK' })")
+        p3.reload()
+        p3.wait_for_selector('html[data-ready="1"]')
+        p3.click("#add-biz")
+        p3.wait_for_selector("#biz-search")
+        p3.select_option("#biz-market", "us")          # the wrong market, on purpose
+        p3.fill("#biz-search", maps_link)
+        p3.click("#biz-search-btn")
+        p3.wait_for_selector("#biz-picked")
+        check("a pasted Maps link picks the exact business",
+              "BUZZ Test Locksmith" in p3.inner_text("#biz-picked") and "לפי הקישור" in p3.inner_text(".modal .msg-ok"))
+        check("the market follows where the business is", p3.input_value("#biz-market") == "il" and "השוק הוחלף" in p3.inner_text(".modal .msg-ok"))
+        check("the location comes from the link without asking", "32.08530, 34.78180" in p3.inner_text("#biz-point-set"))
+        p3.screenshot(path=os.path.join(OUT, "11c-add-from-link.png"))
+        p3.fill("#biz-kw", "מנעולן")
+        p3.keyboard.press("Enter")
+        p3.click("#biz-save")
+        p3.wait_for_selector("#draft-form")
+        d3 = p3.evaluate("() => BRT.app.state.draft")
+        check("the first scan opens on the business's point",
+              d3["center"] is not None and d3["center"]["isBiz"] and abs(d3["center"]["lat"] - 32.0853) < 1e-6
+              and p3.locator(".draft-dot").count() == 49 and p3.locator("#center-needed").count() == 0)
+        check("a wide area starts with a spacing that covers it, and says why",
+              d3["spacingKm"] == 5 and p3.is_visible("#span-hint") and "30" in p3.inner_text("#scan-plan"), d3["spacingKm"])
+        p3.screenshot(path=os.path.join(OUT, "11d-first-scan-from-link.png"))
+        p3.select_option("#scan-spacing", "1")
+        check("the note goes once the spacing is chosen by hand", p3.locator("#span-hint").count() == 0)
+        p3.click("#draft-form .chip-btn >> text=מנעולן")
+        p3.select_option("#scan-grid", "3")
+        n3 = p3.evaluate("BRT.app.state.scans.length")
+        p3.click("#start-scan")
+        p3.wait_for_function("(n) => BRT.app.state.scans.length > n", arg=n3, timeout=10000)
+        p3.wait_for_function("() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')", timeout=60000)
+        p3.wait_for_timeout(350)
+        check("a scan centred on the point from the link is labelled as the business location",
+              "מיקום העסק" in p3.inner_text("#panel") and p3.evaluate("BRT.app.state.scans.find(s => !s.demo).status") == "done")
+        check("link flow: no script errors", p3_problems == [], p3_problems[:5])
+        ctx3.close()
 
         # ── 9. English ─────────────────────────────────────────────────────────
         page.click("#nav-map")

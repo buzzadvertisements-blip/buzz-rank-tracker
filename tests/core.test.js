@@ -156,6 +156,56 @@ test('parsing what people paste', () => {
   assert.equal(core.normKeyword('  קורס   סייבר '), 'קורס סייבר');
 });
 
+test('a full Google Maps link gives the business, its point and its id', () => {
+  // A service-area business: the API returns no location for it, the link does.
+  const link = 'https://www.google.com/maps/place/Pro+Air+Services/@39.8884775,-104.895262,9z/data=!3m1!4b1!4m6!3m5' +
+    '!1s0x4a1f9ce696bf91d9:0xc0773c3a8164d98c!8m2!3d39.8884776!4d-104.895262!16s%2Fg%2F11yq40vxkr?hl=en&entry=ttu';
+  const p = core.parseMapsLink(link);
+  assert.equal(p.isLink, true);
+  assert.equal(p.name, 'Pro Air Services');
+  assert.deepEqual(p.point, { lat: 39.8884776, lng: -104.895262 });
+  // The id is a 64-bit number: it must survive as text, digit for digit.
+  assert.equal(p.cid, '13868619799487371660');
+  assert.equal(core.cidOfUri('https://maps.google.com/?cid=13868619799487371660&g_mp=Cidnb29nbGU'), p.cid);
+  assert.equal(core.extractCid('https://www.google.com/maps?cid=13868619799487371660'), p.cid);
+  assert.equal(core.cidOfUri('https://maps.google.com/?q=coffee'), '');
+  // Zoom 9 centred on the business: Google framed an area on the order of 100 km.
+  assert.ok(p.spanKm > 90 && p.spanKm < 180, String(p.spanKm));
+  // The business's own point wins over the middle of the map view.
+  assert.deepEqual(core.extractLatLng(link), { lat: 39.8884776, lng: -104.895262 });
+
+  // After the map is moved, the view says nothing about the business's size or place.
+  const moved = core.parseMapsLink(link.replace('@39.8884775,-104.895262,9z', '@39.5,-105.2,12z'));
+  assert.deepEqual(moved.point, { lat: 39.8884776, lng: -104.895262 });
+  assert.deepEqual(moved.view, { lat: 39.5, lng: -105.2 });
+  assert.equal(moved.spanKm, null);
+
+  // A link that only shows a map view has no point of its own; plain text is not a link.
+  const viewOnly = core.parseMapsLink('https://www.google.com/maps/place/Some+Shop/@32.08,34.78,17z');
+  assert.equal(viewOnly.point, null);
+  assert.deepEqual(viewOnly.view, { lat: 32.08, lng: 34.78 });
+  assert.equal(viewOnly.cid, '');
+  assert.equal(core.parseMapsLink('Pro Air Services').isLink, false);
+  assert.equal(core.parseMapsLink('www.google.com/maps/place/Some+Shop/data=!4m2!3m1!1s0x1:0xff').cid, '255');
+  assert.equal(core.parseMapsLink('Some Shop google.com/maps').isLink, false);
+  assert.equal(core.parseMapsLink('32.0853, 34.7818').point, null);
+});
+
+test('market and first-scan spacing follow where and how wide the business is', () => {
+  assert.equal(core.marketForPoint(39.8884776, -104.895262), 'US');   // Denver
+  assert.equal(core.marketForPoint(21.3, -157.85), 'US');             // Honolulu
+  assert.equal(core.marketForPoint(32.0853, 34.7818), 'IL');          // Tel Aviv
+  assert.equal(core.marketForPoint(48.8566, 2.3522), '');             // Paris: neither built-in market
+  const options = [0.25, 0.5, 1, 1.5, 2, 3, 5, 10, 15, 20];
+  // The widest spacing whose 7×7 grid still fits inside the area.
+  assert.equal(core.suggestSpacingKm(131.4, 7, options), 20);
+  assert.equal(core.suggestSpacingKm(36.3, 7, options), 5);
+  assert.equal(core.suggestSpacingKm(16, 7, options), 2);
+  // A shop-sized area keeps the ordinary default, and so does a business with no known size.
+  assert.equal(core.suggestSpacingKm(0.6, 7, options), null);
+  assert.equal(core.suggestSpacingKm(null, 7, options), null);
+});
+
 test('usage month follows Pacific time', () => {
   // 2026-12-01 05:00 UTC is still 30 November in Los Angeles
   assert.equal(core.usageMonth(new Date('2026-12-01T05:00:00Z')), '2026-11');
