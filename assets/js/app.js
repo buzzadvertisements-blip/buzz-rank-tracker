@@ -10,7 +10,7 @@
   var h = ui.h, t = i18n.t;
 
   var GRID_SIZES = [3, 5, 7, 9, 11, 13, 15];
-  var SPACINGS = [0.25, 0.5, 1, 1.5, 2, 3, 5, 10];
+  var SPACINGS = [0.25, 0.5, 1, 1.5, 2, 3, 5, 10, 15, 20];
   var RADII = [500, 1000, 2000, 5000, 10000, 20000];
 
   var S = {
@@ -49,10 +49,13 @@
   function centerLabel(sc) {
     var label = sc.center && sc.center.label;
     if (!label) {
-      label = hasPoint(bizById(sc.businessId)) ? t('scan.center.biz')
-        : sc.center.lat.toFixed(4) + ', ' + sc.center.lng.toFixed(4);
+      // No name means "the business's own point", but only if that is where the grid
+      // really sat: the business may have had no point then, or a different one.
+      var b = bizById(sc.businessId);
+      var onBiz = hasPoint(b) && Math.abs(b.lat - sc.center.lat) < 1e-6 && Math.abs(b.lng - sc.center.lng) < 1e-6;
+      label = onBiz ? t('scan.center.biz') : sc.center.lat.toFixed(4) + ', ' + sc.center.lng.toFixed(4);
     }
-    return '⁨' + label + '⁩';
+    return '\u2068' + label + '\u2069';
   }
   function metaLine(sc) {
     return t('res.meta', { g: sc.gridSize, s: i18n.fmtDistance(sc.spacingKm), n: sc.points.length });
@@ -613,12 +616,16 @@
     else if (recent) center = { lat: recent.lat, lng: recent.lng, label: recent.label, isBiz: false };
     else center = null; // no point on the map and nothing chosen before: the person picks one
     if (last && point && Math.abs(last.center.lat - b.lat) < 1e-6 && Math.abs(last.center.lng - b.lng) < 1e-6) { center.isBiz = true; center.label = ''; }
+    // A business whose Maps link showed a wide area (a service area) starts with a
+    // spacing that covers it; 1 km around the middle of a 100 km area says little.
+    var wide = !last && point ? core.suggestSpacingKm(b.spanKm, 7, SPACINGS) : null;
     S.draft = {
       bizId: b.id,
       keywords: [],
       center: center,
       gridSize: last ? last.gridSize : 7,
-      spacingKm: last ? last.spacingKm : 1,
+      spacingKm: last ? last.spacingKm : (wide || 1),
+      spacingFromSpan: !!wide,
       radius: 'auto',
       depth: 20,
       geo: null, geoMsg: '', error: ''
@@ -670,7 +677,7 @@
     var point = hasPoint(b);
     var c0 = d.center; // null until a centre is chosen for a business with no point on the map
     function sameSpot(c) { return !!c0 && Math.abs(c.lat - c0.lat) < 1e-6 && Math.abs(c.lng - c0.lng) < 1e-6; }
-    var geoInput = h('input', { class: 'input', id: 'scan-center-q', type: 'text', maxlength: '200', placeholder: t('scan.center.search.ph') });
+    var geoInput = h('input', { class: 'input', id: 'scan-center-q', type: 'text', maxlength: '2000', placeholder: t('scan.center.search.ph') });
     function runGeo() {
       var q = geoInput.value.trim(); if (!q) return;
       d.geoMsg = '';
@@ -708,7 +715,8 @@
 
       h('div', { class: 'field' },
         h('span', { class: 'field-label', id: 'center-label', text: t('scan.center') }),
-        !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' }, text: t('scan.center.needed') }) : null,
+        !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' } }, t('scan.center.needed'), ' ',
+          b.placeId ? h('button', { class: 'link-btn', type: 'button', id: 'set-biz-point', onclick: function () { setBusinessPoint(b); } }, t('scan.center.setPoint')) : null) : null,
         h('div', { class: 'chips', role: 'group', 'aria-labelledby': 'center-label' },
           point ? h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': c0 && c0.isBiz ? 'true' : 'false',
             onclick: function () { setCenter({ lat: b.lat, lng: b.lng, label: '', isBiz: true }); } }, t('scan.center.biz')) : null,
@@ -736,7 +744,9 @@
         h('div', { class: 'field' },
           h('label', { class: 'field-label', for: 'scan-spacing', text: t('scan.spacing') }),
           selectOf('scan-spacing', SPACINGS, d.spacingKm, function (v) { return i18n.fmtDistance(v); },
-            function (v) { d.spacingKm = parseFloat(v); renderPanel(); drawMap(true); }))),
+            function (v) { d.spacingKm = parseFloat(v); d.spacingFromSpan = false; renderPanel(); drawMap(true); }))),
+      d.spacingFromSpan ? h('div', { class: 'field-hint', id: 'span-hint', style: { 'margin-top': '-6px', 'margin-bottom': '12px' },
+        text: t('scan.spacing.span', { n: i18n.fmtNum(Math.round(b.spanKm)) }) }) : null,
 
       h('div', { class: 'plan', id: 'scan-plan' },
         h('strong', { text: t('scan.summary', { n: points, w: i18n.fmtNum(extent, extent % 1 ? 1 : 0) }) }),
@@ -944,6 +954,18 @@
     dialogs.openBusiness({ onSaved: function (b) { loadAll().then(function () { return selectBusiness(b.id); }).then(function () { openDraft(bizById(b.id)); }); } });
   }
 
+  // From the new-scan form of a business with no point on the map: set the point
+  // (from the business's Maps link) and come back to the form.
+  function setBusinessPoint(b) {
+    dialogs.openBusiness({
+      business: b,
+      onSaved: function (nb) {
+        loadAll().then(function () { return selectBusiness(nb.id, S.scanId); }).then(function () { openDraft(bizById(nb.id)); });
+      },
+      onDeleted: function (id) { removeBusinesses([id]).then(function () { return selectBusiness(S.businesses[0] ? S.businesses[0].id : null); }); }
+    });
+  }
+
   function editBusiness(b) {
     dialogs.openBusiness({
       business: b,
@@ -1088,7 +1110,7 @@
                   h('td', { class: 'n', role: 'cell', text: row[3] + '%' }));
               }))))) : null,
           h('p', { class: 'source' }, sc.demo ? h('span', { class: 'tag', text: t('demo.scanNote') }) : t('res.source.google')),
-          h('p', { class: 'attrib', text: t('res.center', { label: '⁨' + (sc.center.label || (rep.c[0].toFixed(4) + ', ' + rep.c[1].toFixed(4))) + '⁩' }) }),
+          h('p', { class: 'attrib', text: t('res.center', { label: '\u2068' + (sc.center.label || (rep.c[0].toFixed(4) + ', ' + rep.c[1].toFixed(4))) + '\u2069' }) }),
           h('p', { class: 'attrib', text: t('rep.made') }))),
         h('div', { class: 'mapwrap' }, h('div', { id: 'map' }),
           h('div', { class: 'legend', id: 'legend' },

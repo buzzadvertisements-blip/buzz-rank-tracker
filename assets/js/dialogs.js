@@ -103,10 +103,16 @@
       lang: editing ? (editing.lang || dflt.lang) : dflt.lang,
       region: editing ? (editing.region || dflt.region) : dflt.region,
       keywords: editing ? (editing.keywords || []).slice() : [],
+      // picked.lat/lng are what Google's API gave. A point read from a Maps link
+      // is kept apart in "point", because the API gave this business none.
       picked: editing && editing.placeId ? {
-        id: editing.placeId, name: editing.name, address: editing.address || '', lat: editing.lat, lng: editing.lng,
+        id: editing.placeId, name: editing.name, address: editing.address || '',
+        lat: editing.pointSource === 'link' ? null : editing.lat, lng: editing.pointSource === 'link' ? null : editing.lng,
         uri: editing.uri || '', type: editing.type || '', sab: !!editing.sab
       } : null,
+      point: editing && editing.pointSource === 'link' && typeof editing.lat === 'number' && typeof editing.lng === 'number'
+        ? { lat: editing.lat, lng: editing.lng, spanKm: editing.spanKm || null } : null,
+      link: null,       // the Maps link the search was made from, if any
       candidates: null
     };
     // Without a key (or for a business that was never linked) there is nothing to search: it is a demo business.
@@ -122,12 +128,12 @@
             h('input', { class: 'input ltr', id: 'biz-lang', dir: 'ltr', maxlength: '8', value: state.lang, oninput: function (e) { state.lang = e.target.value.trim(); } })),
           h('div', { class: 'field' }, h('label', { class: 'field-label', for: 'biz-region', text: t('biz.region') }),
             h('input', { class: 'input ltr', id: 'biz-region', dir: 'ltr', maxlength: '2', value: state.region, oninput: function (e) { state.region = e.target.value.trim().toUpperCase(); } })));
-        var marketSel = h('select', { class: 'select', id: 'biz-market', onchange: function (e) {
-          var v = e.target.value;
+        function setMarket(v) {
           if (v === 'il') { state.lang = 'he'; state.region = 'IL'; }
           if (v === 'us') { state.lang = 'en'; state.region = 'US'; }
           marketCustom.hidden = v !== 'custom';
-        } },
+        }
+        var marketSel = h('select', { class: 'select', id: 'biz-market', onchange: function (e) { setMarket(e.target.value); } },
           h('option', { value: 'il', selected: marketOf(state.lang, state.region) === 'il' }, t('biz.market.il')),
           h('option', { value: 'us', selected: marketOf(state.lang, state.region) === 'us' }, t('biz.market.us')),
           h('option', { value: 'custom', selected: marketOf(state.lang, state.region) === 'custom' }, t('biz.market.custom')));
@@ -136,6 +142,58 @@
         // demo-mode fields
         var nameInput = h('input', { class: 'input', id: 'biz-name', type: 'text', maxlength: '120', value: editing ? editing.name : '', autofocus: 'autofocus' });
         var cityInput = h('input', { class: 'input', id: 'biz-city', type: 'text', maxlength: '160', value: editing ? (editing.address || '') : '' });
+
+        var SHORT_LINK = /(maps\.app\.goo\.gl|goo\.gl\/maps|share\.google|g\.co\/kgs)/i;
+
+        // Choose a search result. When the search came from a Maps link and Google's
+        // API gives this business no point, the link's point is used, unless the link
+        // is known to belong to a different business.
+        function pick(c) {
+          state.picked = c; state.point = null;
+          var link = state.link;
+          if (typeof c.lat !== 'number' && link && link.point) {
+            var cid = core.cidOfUri(c.uri);
+            if (!link.cid || !cid || link.cid === cid) state.point = { lat: link.point.lat, lng: link.point.lng, spanKm: link.spanKm };
+          }
+          drawPick();
+        }
+
+        // Shown for a business the API returned without a map point (it shows no
+        // address on Google): the point can be read from its full Maps link.
+        function pointBlock(p) {
+          var box = h('div', { class: 'field', id: 'biz-point' }, state.point
+            ? h('span', { class: 'field-label', text: t('biz.point.label') })
+            : h('label', { class: 'field-label', for: 'biz-point-q', text: t('biz.point.label') }));
+          if (state.point) {
+            box.appendChild(h('div', { class: 'point-set', id: 'biz-point-set' },
+              h('span', null, t('biz.point.from'), ' ',
+                h('span', { class: 'num ltr', dir: 'ltr', text: state.point.lat.toFixed(5) + ', ' + state.point.lng.toFixed(5) })),
+              h('button', { class: 'link-btn', type: 'button', id: 'biz-point-change', onclick: function () { state.point = null; drawPick(); } }, t('biz.point.change'))));
+            box.appendChild(h('div', { class: 'field-hint', text: t(p.sab ? 'biz.point.sabHint' : 'biz.point.setHint') }));
+            return box;
+          }
+          var q = h('input', { class: 'input ltr', id: 'biz-point-q', type: 'text', dir: 'ltr', maxlength: '2000', placeholder: t('biz.point.ph') });
+          var err = h('div', { class: 'field-error', id: 'biz-point-error', hidden: true });
+          function fail(text) { err.textContent = text; err.hidden = false; }
+          function apply() {
+            var text = q.value.trim();
+            if (!text) return;
+            err.hidden = true;
+            if (SHORT_LINK.test(text)) { fail(t('biz.shortlink')); return; }
+            var link = core.parseMapsLink(text);
+            var pt = link.isLink ? link.point : core.extractLatLng(text);
+            if (!pt) { fail(t('biz.point.bad')); return; }
+            var cid = core.cidOfUri(p.uri);
+            if (link.cid && cid && link.cid !== cid) { fail(t('biz.point.other')); return; }
+            state.point = { lat: pt.lat, lng: pt.lng, spanKm: link.spanKm };
+            drawPick();
+          }
+          q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+          box.appendChild(h('div', { class: 'row' }, q, h('button', { class: 'btn', type: 'button', id: 'biz-point-go', onclick: apply }, t('biz.point.go'))));
+          box.appendChild(err);
+          box.appendChild(h('div', { class: 'field-hint', text: t('biz.point.hint') }));
+          return box;
+        }
 
         function drawPick() {
           if (!googleMode) { ui.clear(pickArea); return; }
@@ -147,13 +205,14 @@
                   h('div', { class: 'picked-name' }, h('bdi', { text: p.name })),
                   h('div', { class: 'cand-sub' }, h('bdi', { text: [p.type, p.address].filter(Boolean).join(' · ') })),
                   p.sab ? h('div', { style: { 'margin-top': '6px' } }, h('span', { class: 'tag tag-plain', text: t('biz.sab') })) : null),
-                h('button', { class: 'btn btn-sm', type: 'button', onclick: function () { state.picked = null; state.candidates = null; drawPick(); } }, t('biz.change'))),
-              // Google gives no map point for most businesses that hide their address.
-              typeof p.lat !== 'number' ? h('p', { class: 'small', id: 'biz-nopoint', style: { 'margin-bottom': '14px' }, text: t('biz.nopoint.note') })
+                h('button', { class: 'btn btn-sm', type: 'button', onclick: function () {
+                  state.picked = null; state.candidates = null; state.point = null; state.link = null; setMsg(msg, 'info', ''); drawPick();
+                } }, t('biz.change'))),
+              typeof p.lat !== 'number' ? pointBlock(p)
                 : (p.sab ? h('p', { class: 'small', style: { 'margin-bottom': '14px' }, text: t('biz.sab.note') }) : null));
             return;
           }
-          var q = h('input', { class: 'input', id: 'biz-search', type: 'text', maxlength: '300', placeholder: t('biz.search.ph'), autofocus: 'autofocus',
+          var q = h('input', { class: 'input', id: 'biz-search', type: 'text', maxlength: '2000', placeholder: t('biz.search.ph'), autofocus: 'autofocus',
             value: editing && !editing.placeId ? editing.name : '' });
           var go = h('button', { class: 'btn', type: 'button', id: 'biz-search-btn' }, ui.icon('search'), t('biz.search.btn'));
           var results = h('div');
@@ -164,7 +223,7 @@
             ui.mount(results,
               h('div', { class: 'field-hint', style: { 'margin-top': '8px' }, text: t('biz.search.pick') }),
               h('ul', { class: 'cands', id: 'biz-cands' }, state.candidates.map(function (c) {
-                return h('li', null, h('button', { class: 'cand', type: 'button', onclick: function () { state.picked = c; setMsg(msg, 'info', ''); drawPick(); } },
+                return h('li', null, h('button', { class: 'cand', type: 'button', onclick: function () { setMsg(msg, 'info', ''); pick(c); } },
                   h('div', { class: 'cand-name' }, h('bdi', { text: c.name })),
                   h('div', { class: 'cand-sub' }, h('bdi', { text: [c.type, c.address || (c.sab ? t('biz.sab') : '')].filter(Boolean).join(' · ') }))));
               })));
@@ -174,19 +233,39 @@
             var text = q.value.trim();
             if (!text) return;
             setMsg(msg, 'info', '');
-            if (/(maps\.app\.goo\.gl|goo\.gl\/maps|share\.google|g\.co\/kgs)/i.test(text)) { setMsg(msg, 'err', t('biz.shortlink')); return; }
+            if (SHORT_LINK.test(text)) { setMsg(msg, 'err', t('biz.shortlink')); return; }
+            var link = core.parseMapsLink(text);
+            var pid = core.extractPlaceId(text);
+            if (link.isLink && !pid && !link.name) { setMsg(msg, 'err', t('biz.link.noname')); return; }
+            state.link = link.isLink && (link.point || link.cid) ? link : null;
+            var notes = [];
+            // A link says where the business is, which settles the market for the two built-in ones.
+            var near = core.extractLatLng(text);
+            var here = near ? core.marketForPoint(near.lat, near.lng) : '';
+            var cur = marketOf(state.lang, state.region);
+            if ((here === 'US' && cur === 'il') || (here === 'IL' && cur === 'us')) {
+              var next = here === 'US' ? 'us' : 'il';
+              setMarket(next); marketSel.value = next;
+              notes.push(t('biz.market.auto', { market: t('biz.market.' + next) }));
+            }
             go.disabled = true; go.lastChild.textContent = t('biz.search.busy');
             var market = { lang: state.lang || 'he', region: state.region || 'IL' };
-            var pid = core.extractPlaceId(text);
             var job;
             if (pid) job = places.getPlace(pid, market.lang).then(function (p) { return [p]; });
-            else {
-              var near = core.extractLatLng(text);
-              var name = core.extractPlaceName(text) || text;
-              job = places.findBusiness(name, market, near ? { lat: near.lat, lng: near.lng, radius: 5000 } : {});
-            }
+            else job = places.findBusiness(link.name || text, market, near ? { lat: near.lat, lng: near.lng, radius: 5000 } : {});
             job.then(function (list) {
               state.candidates = list.filter(function (p) { return p.id && p.name; });
+              // The link names one exact business: when it is among the results, take it.
+              var cid = state.link && state.link.cid;
+              var exact = cid ? state.candidates.filter(function (c) { return core.cidOfUri(c.uri) === cid; }) : [];
+              if (exact.length === 1) {
+                notes.unshift(t('biz.link.exact'));
+                setMsg(msg, 'ok', notes.join(' '));
+                pick(exact[0]);
+                return;
+              }
+              if (cid && state.candidates.length) notes.unshift(t('biz.link.inexact'));
+              setMsg(msg, 'info', notes.join(' '));
               drawResults();
             }, function (e) { setMsg(msg, 'err', errText(e)); }).then(function () {
               go.disabled = false; go.lastChild.textContent = t('biz.search.btn');
@@ -225,9 +304,11 @@
         var saveBtn = h('button', { class: 'btn btn-primary', type: 'button', id: 'biz-save' }, t('biz.save'));
 
         function finish(record) {
+          // The cache of places holds what Google's API said, so a point read from a link stays out of it.
+          var own = record.pointSource !== 'link';
           var extra = record.placeId ? store.put('places', {
             id: record.placeId, name: record.name, address: record.address, fullAddress: record.address,
-            lat: record.lat, lng: record.lng, uri: record.uri || '', type: record.type || '', sab: !!record.sab,
+            lat: own ? record.lat : null, lng: own ? record.lng : null, uri: record.uri || '', type: record.type || '', sab: !!record.sab,
             rating: null, reviews: null, lang: record.lang, fetchedAt: Date.now()
           }) : Promise.resolve();
           return extra.then(function () { return store.put('businesses', record); }).then(function () {
@@ -250,7 +331,13 @@
                 saveBtn.disabled = false; setMsg(msg, 'err', t('biz.exists')); return;
               }
               base.name = p.name; base.placeId = p.id; base.address = p.address || '';
-              base.lat = p.lat; base.lng = p.lng; base.uri = p.uri || ''; base.type = p.type || ''; base.sab = !!p.sab;
+              base.uri = p.uri || ''; base.type = p.type || ''; base.sab = !!p.sab;
+              // The business's point: Google's own when the API gave one, else the one read from its Maps link.
+              var own = typeof p.lat === 'number' && typeof p.lng === 'number';
+              var pt = own ? p : state.point;
+              base.lat = pt ? pt.lat : null; base.lng = pt ? pt.lng : null;
+              base.pointSource = own ? 'google' : (pt ? 'link' : '');
+              base.spanKm = !own && pt && pt.spanKm ? pt.spanKm : null;
               base.lang = state.lang || 'he'; base.region = (state.region || 'IL').toUpperCase();
               base.demo = false;
               return finish(base);
