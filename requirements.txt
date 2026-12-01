@@ -1,7 +1,6 @@
 flask==3.0.3
-flask-cors==4.0.1
-playwright==1.44.0
-requests==2.32.3
-apscheduler==3.10.4
 gunicorn==22.0.0
-psycopg2-binary==2.9.9
+# Not used by the app any more. Kept only so that a hosting build command that
+# still runs "playwright install chromium" (from the old scraper) keeps working.
+# Safe to remove together with that build step.
+playwright==1.44.0
