@@ -10,6 +10,7 @@ Screenshots are written to tests/out/.
 """
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -383,6 +384,103 @@ def run(app_port, mock_port):
         check("the pause is explained and can be resumed", page.is_visible("#resume-scan") and "מכסה" in page.inner_text("#scan-notice"))
         shot("12-quota-paused")
 
+        # ── 6a. two search terms started together run one after the other ──────
+        page.click("#new-scan")
+        for kw in ("מנעולן תור א", "מנעולן תור ב"):
+            page.fill("#scan-kw", kw)
+            page.keyboard.press("Enter")
+        page.select_option("#scan-grid", "5")
+        n_queue = scan_count()
+        page.click("#start-scan")
+        page.wait_for_function("(n) => BRT.app.state.scans.length >= n + 2 && BRT.scanner.current() && BRT.scanner.doneCount(BRT.scanner.current()) >= 3", arg=n_queue, timeout=15000)
+        mid = page.evaluate("""() => { const mine = BRT.app.state.scans.filter(s => /מנעולן תור/.test(s.keyword));
+            const cur = BRT.scanner.current();
+            return { started: mine.filter(s => s.points.some(p => p.rank !== null && p.rank !== undefined)).map(s => s.keyword),
+                     current: cur && cur.keyword, queued: BRT.scanner.queued().length }; }""")
+        check("the second scan waits while the first runs",
+              mid["started"] == ["מנעולן תור א"] and mid["current"] == "מנעולן תור א" and mid["queued"] == 1, mid)
+        check("the progress bar says one more is waiting", "בתור" in page.inner_text("#progress"), page.inner_text("#progress"))
+        page.wait_for_function("() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')", timeout=60000)
+        page.wait_for_timeout(350)
+        both = page.evaluate("BRT.app.state.scans.filter(s => /מנעולן תור/.test(s.keyword)).map(s => s.status)")
+        check("both scans finish", both == ["done", "done"], both)
+
+        # ── 6b. the key's daily quota runs out partway through two queued scans ─
+        post(mock + "/__daily?n=5")
+        page.click("#new-scan")
+        check("nothing is said about a daily quota before one has been met", page.locator("#quota-note").count() == 0)
+        for kw in ("DAILYCAP one", "DAILYCAP two"):
+            page.fill("#scan-kw", kw)
+            page.keyboard.press("Enter")
+        page.select_option("#scan-grid", "3")
+        n_daily = scan_count()
+        page.click("#start-scan")
+        page.wait_for_function("(n) => BRT.app.state.scans.length >= n + 2", arg=n_daily, timeout=10000)
+        idle = "() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')"
+        page.wait_for_function(idle, timeout=60000)
+        page.wait_for_timeout(350)
+        daily = page.evaluate("""() => BRT.app.state.scans.filter(s => /DAILYCAP/.test(s.keyword)).map(s => ({
+            id: s.id, kw: s.keyword, status: s.status, note: s.note, scope: s.error && s.error.scope,
+            done: s.points.filter(p => p.rank !== null && p.rank !== undefined).length, stopped: !!s.stoppedAt }))""")
+        one = [x for x in daily if x["kw"] == "DAILYCAP one"][0]
+        two = [x for x in daily if x["kw"] == "DAILYCAP two"][0]
+        check("the scan stops where the day's quota ran out and keeps what it has",
+              one["status"] == "incomplete" and one["note"] == "quota" and one["scope"] == "day" and one["done"] == 5 and one["stopped"], one)
+        check("the scan waiting behind it is parked without sending anything",
+              two["status"] == "incomplete" and two["note"] == "quota" and two["scope"] == "day" and two["done"] == 0
+              and get_json(mock + "/__stats")["daily_queries"] == ["DAILYCAP one"], two)
+        page.select_option("#scan-select", one["id"])
+        page.wait_for_selector("#scan-notice")
+        notice = page.inner_text("#scan-notice")
+        check("the notice says it is the daily quota and when it starts over",
+              "המכסה היומית" in notice and re.search(r"(היום|מחר) ב־\d\d:\d\d", notice) is not None, notice[:200])
+        day = page.evaluate("BRT.store.getDay()")
+        check("what the key allowed today is measured and shown",
+              day["usedUp"] and day["limit"] == day["n"] and day["n"] >= 5 and page.is_visible("#quota-limit")
+              and str(day["limit"]) in page.inner_text("#quota-limit").replace(",", ""), day)
+        shot("12b-daily-quota")
+        page.click("#new-scan")
+        check("a new scan is warned that the day's quota is gone", "נגמרה" in page.inner_text("#quota-note"))
+        shot("12c-daily-quota-new-scan")
+        page.click("#draft-form .form-title button")
+        # a stop from an earlier day: the quota has started over since
+        page.evaluate("() => { const S = BRT.app.state; S.scans.find(x => x.keyword === 'DAILYCAP one').stoppedAt = new Date(Date.now() - 2 * 86400000).toISOString(); }")
+        page.click("#tab-points")
+        page.click("#tab-summary")
+        check("an old daily stop says the scan can be resumed now", "עכשיו אפשר להמשיך" in page.inner_text("#scan-notice"))
+        # the next day: the allowance is back, and the scan picks up where it stopped
+        post(mock + "/__daily?n=1000")
+        page.click("#resume-scan")
+        page.wait_for_function(idle, timeout=60000)
+        page.wait_for_timeout(350)
+        resumed = page.evaluate("""() => { const s = BRT.app.state.scans.find(x => x.keyword === 'DAILYCAP one');
+            return { status: s.status, done: s.points.filter(p => p.rank !== null && p.rank !== undefined).length, stopped: 'stoppedAt' in s }; }""")
+        check("resuming after the quota starts over completes the scan", resumed["status"] == "done" and resumed["done"] == 9 and not resumed["stopped"], resumed)
+        day2 = page.evaluate("BRT.store.getDay()")
+        check("searches that go through clear the used-up state and the stale figure", day2["usedUp"] is False and day2["limit"] is None, day2)
+        page.click("#new-scan")
+        check("and the warning is gone from a new scan", page.locator("#quota-note").count() == 0)
+        page.click("#draft-form .form-title button")
+        # the scan that was parked the same day: the key has worked since, so it can go on
+        def notice_of(scan_id):
+            page.select_option("#scan-select", scan_id)
+            page.click("#tab-points")
+            page.click("#tab-summary")
+            page.wait_for_selector("#scan-notice")
+            return page.inner_text("#scan-notice")
+        check("a scan parked today can be resumed once the key works again", "עכשיו אפשר להמשיך" in notice_of(two["id"]))
+        page.evaluate("BRT.store.markDayUsedUp()")
+        check("and waits for the new day while the quota is still gone",
+              re.search(r"מתחדשת (היום|מחר) ב־\d\d:\d\d", notice_of(two["id"])) is not None)
+        page.evaluate("BRT.store.saveSettings({ apiKey: 'TEST-KEY-NOENT' })")
+        check("replacing the key makes it resumable at once", "עכשיו אפשר להמשיך" in notice_of(two["id"]))
+        page.evaluate("BRT.store.saveSettings({ apiKey: 'TEST-KEY-OK' })")
+        page.click("#resume-scan")
+        page.wait_for_function(idle, timeout=60000)
+        page.wait_for_timeout(350)
+        check("the parked scan completes when resumed",
+              page.evaluate("BRT.app.state.scans.find(x => x.keyword === 'DAILYCAP two').status") == "done")
+
         page.click("#new-scan")
         page.fill("#scan-kw", "מנעולן עצירה")
         page.keyboard.press("Enter")
@@ -592,7 +690,6 @@ def run(app_port, mock_port):
         page.wait_for_function("() => document.documentElement.dir === 'ltr'")
         text = page.inner_text("#app")
         check("interface switches to English", "Average rank" in text and "New scan" in text and "Businesses" in text)
-        import re
         leftovers = re.findall(r"\b[a-z]+\.[a-z]+(?:\.[a-z0-9]+)*\b", text)
         leftovers = [x for x in leftovers if not x.replace(".", "").isdigit()]
         check("no untranslated keys leak into the page", leftovers == [], leftovers[:5])
