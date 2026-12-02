@@ -40,9 +40,11 @@
 
 הדירוג הוא המקום של העסק ברשימה ש‑Places API מחזיר לחיפוש באזור הנקודה. זה קרוב למה שגולש רואה במפות גוגל, אבל לא תמיד זהה: גוגל מתאימה תוצאות אישית, והרשימה כאן אינה כוללת מודעות. עסקים ללא כתובת מוצגת (אזור שירות) נכללים בחיפוש.
 
-לעסק ללא כתובת מוצגת הממשק של גוגל לא מחזיר נקודה על המפה. הקישור המלא של העסק במפות גוגל כן מכיל אותה, יחד עם המזהה המספרי של העסק. לכן הדרך המדויקת להוסיף עסק היא להדביק את הכתובת המלאה משורת הכתובת של מפות גוגל: האפליקציה מזהה את העסק המדויק לפי המזהה, ולוקחת מהקישור את הנקודה כשהממשק לא מחזיר אותה. לעסק עם אזור שירות זו אמצע האזור, והסריקה הראשונה נפתחת עם מרווח שמכסה אותו בערך.
+לעסק ללא כתובת מוצגת הממשק של גוגל לא מחזיר נקודה על המפה, אבל הוא כן מחזיר את גבולות אזור השירות שלו. האפליקציה לוקחת את אמצע האזור, שהוא הנקודה שמפות גוגל עצמה מציגה לעסק כזה, והסריקה הראשונה נפתחת סביבו עם מרווח שמכסה את האזור בערך. זה קורה לבד כשמוסיפים את העסק, בלי בקשה נוספת לגוגל. עסק שנשמר לפני שהאפליקציה ידעה לעשות את זה מקבל את הנקודה בפעם הראשונה שפותחים אותו (בקשה אחת, בתוך הכמות החינמית). אזור שירות רחב מ‑500 ק"מ, למשל מדינה גדולה שלמה, לא מקבל נקודה: האמצע שלו לא אומר דבר, ובכל סריקה בוחרים עיר.
 
-עסק שנוסף בשם בלבד ואין לו נקודה: בוחרים מרכז בסריקה (עיר, כתובת או לחיצה על המפה), או קובעים לו מיקום מהקישור תחת "עריכת העסק". קישור מקוצר (כזה שמתקבל מכפתור השיתוף) אינו מכיל את הפרטים האלה.
+כשיש כמה עסקים דומים, הדרך המדויקת להוסיף עסק היא להדביק את הכתובת המלאה שלו משורת הכתובת של מפות גוגל: הקישור מכיל את המזהה המספרי של העסק, והאפליקציה בוחרת לפיו את העסק המדויק.
+
+עסק שגוגל לא מחזירה לו לא נקודה ולא אזור שירות: בוחרים מרכז בסריקה (עיר, כתובת או לחיצה על המפה), או קובעים לו מיקום מהקישור המלא שלו במפות גוגל תחת "עריכת העסק". קישור מקוצר (כזה שמתקבל מכפתור השיתוף) אינו מכיל את הפרטים האלה.
 
 ## תנאי השימוש של גוגל
 
@@ -109,7 +111,9 @@ BUZZ Rank Tracker is a local rank tracker for Google Maps. Pick a business and a
 
 It runs entirely in the browser. Ranks come from Google's Places API (New) Text Search with a location bias per grid point, using an ids-only field mask that Google does not bill. Business lookups and competitor names use the billed Pro and Enterprise tiers; the app counts those requests and stops at a monthly cap that cannot be set above Google's free allowance. Data lives in the browser (IndexedDB), the key in `localStorage`, and nothing is sent anywhere except Google and the map tile server.
 
-Google's API returns no map point for a business that shows no address (most service-area businesses). The business's full Google Maps link does carry one, next to the business's numeric id. So the most exact way to add a business is to paste the full address from the Google Maps address bar: the app picks the exact business by that id and takes its point from the link when the API gives none. For a service-area business that point is the middle of the area, and the first scan opens with a spacing that roughly covers it. A business added by name alone, with no point, gets a centre chosen per scan (a city, an address or a click on the map), or a lasting location from its link under "Edit business". Short share links do not contain these details.
+Google's API returns no map point for a business that shows no address (most service-area businesses), but it does return the bounds of the business's service area. The app takes the middle of that area, which is the point Google Maps itself shows for such a business, and the first scan opens around it with a spacing that roughly covers the area. This happens by itself when the business is added, with no extra request to Google. A business saved before the app could do this gets its point the first time it is opened (one request, within the free amount). A service area wider than 500 km, a whole large country for instance, gets no point: its middle says nothing, and a city is chosen for each scan.
+
+When several businesses look alike, the most exact way to add one is to paste the full address from the Google Maps address bar: the link carries the business's numeric id, and the app picks the exact business by it. A business Google gives neither a point nor a service area gets a centre chosen per scan (a city, an address or a click on the map), or a lasting location from its full Maps link under "Edit business". Short share links do not contain these details.
 
 Without a key the app opens in a clearly labelled demo mode. To get real ranks, paste a Google Maps Platform key: a no-card demo key from <https://mapsplatform.google.com/maps-demo-key/> or a standard Cloud key with "Places API (New)" enabled.
 
