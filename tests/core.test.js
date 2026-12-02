@@ -206,6 +206,36 @@ test('market and first-scan spacing follow where and how wide the business is', 
   assert.equal(core.suggestSpacingKm(null, 7, options), null);
 });
 
+test('a service area: its middle, its size, and when it is too wide to have a useful middle', () => {
+  // A real answer for a business with no displayed address; Google Maps shows 32.0272424, 35.0015885 for it.
+  const region = core.areaOfViewport({ low: { latitude: 31.2118, longitude: 34.73789 }, high: { latitude: 32.84268, longitude: 35.26529 } });
+  assert.deepEqual([region.lat, region.lng], [32.02724, 35.00159]);
+  assert.ok(region.spanKm > 175 && region.spanKm < 185, String(region.spanKm));
+  assert.equal(core.usableArea(region), true);
+  // The United States as a service area: no middle worth scanning around.
+  const country = core.areaOfViewport({ low: { latitude: 15.776, longitude: -173.2992 }, high: { latitude: 72.7087, longitude: -66.3194 } });
+  assert.ok(country.spanKm > 5000);
+  assert.equal(core.usableArea(country), false);
+  // Across the 180° meridian the middle is on the far side, not at 0°.
+  const pacific = core.areaOfViewport({ low: { latitude: -20, longitude: 170 }, high: { latitude: -10, longitude: -170 } });
+  assert.equal(Math.abs(pacific.lng), 180);
+  assert.equal(pacific.lat, -15);
+  // Anything that is not a rectangle is no area.
+  [null, {}, { low: { latitude: 1, longitude: 1 } }, { low: { latitude: 5, longitude: 1 }, high: { latitude: 4, longitude: 2 } },
+    { low: { latitude: 'a', longitude: 1 }, high: { latitude: 2, longitude: 2 } },
+    { low: { latitude: 1, longitude: 1 }, high: { latitude: 1, longitude: 1 } }].forEach((v) => assert.equal(core.areaOfViewport(v), null));
+  assert.equal(core.usableArea(null), false);
+  assert.deepEqual(core.cleanArea({ lat: 1, lng: 2, spanKm: 3, extra: 'x' }), { lat: 1, lng: 2, spanKm: 3 });
+  assert.equal(core.cleanArea({ lat: 1, lng: 2 }), null);
+  assert.equal(core.cleanArea({ lat: 100, lng: 2, spanKm: 3 }), null);
+  // A backup keeps a business's area, and refuses one that is not an area.
+  const biz = { id: 'b1', name: 'x', lat: null, lng: null };
+  assert.equal(core.validBusiness(Object.assign({ area: { lat: 1, lng: 2, spanKm: 3 } }, biz)), true);
+  assert.equal(core.validBusiness(Object.assign({ area: 'everywhere' }, biz)), false);
+  assert.deepEqual(core.cleanPlace({ id: 'p1', area: { lat: 1, lng: 2, spanKm: 3 } }).area, { lat: 1, lng: 2, spanKm: 3 });
+  assert.equal(core.cleanPlace({ id: 'p1', area: '<b>' }).area, null);
+});
+
 test('daily quotas: which day it is at Google, when it starts over, what was refused', () => {
   // 11:22 in Israel on 2 December is 01:22 that day in Los Angeles.
   const now = new Date('2026-12-02T09:22:00Z');

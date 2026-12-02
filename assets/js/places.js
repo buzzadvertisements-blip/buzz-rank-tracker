@@ -16,7 +16,9 @@
   var GOOGLE_BASE = 'https://places.googleapis.com/v1';
 
   var MASK_IDS = 'places.id,nextPageToken';
-  var PRO_FIELDS = ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'location',
+  // "viewport" is in the same billing tier as the rest. For a business that shows no
+  // address Google returns no location, and the viewport is its service area.
+  var PRO_FIELDS = ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'location', 'viewport',
     'googleMapsUri', 'primaryTypeDisplayName', 'pureServiceAreaBusiness'];
   var ENT_FIELDS = PRO_FIELDS.concat(['rating', 'userRatingCount']);
   function mask(fields, prefix) { return fields.map(function (f) { return prefix + f; }).join(','); }
@@ -162,6 +164,7 @@
       uri: /^https:\/\//.test(p.googleMapsUri || '') ? p.googleMapsUri : '',
       type: (p.primaryTypeDisplayName && p.primaryTypeDisplayName.text) || '',
       sab: !!p.pureServiceAreaBusiness,
+      area: p.location ? null : core.areaOfViewport(p.viewport),
       rating: typeof p.rating === 'number' ? p.rating : null,
       reviews: typeof p.userRatingCount === 'number' ? p.userRatingCount : null,
       lang: lang || '',

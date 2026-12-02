@@ -45,6 +45,11 @@
   // Google returns no map point for a business that shows no address (most
   // service-area businesses), so "the business location" is not always a place.
   function hasPoint(b) { return !!b && typeof b.lat === 'number' && typeof b.lng === 'number'; }
+  // What the business's point is called. A business that shows no address has no
+  // location of its own: its point is the middle of its service area.
+  function pointName(b) { return b && b.sab && b.pointSource !== 'google' ? t('scan.center.area') : t('scan.center.biz'); }
+  // The business's service area, when it is too wide to have a middle worth scanning around.
+  function wideArea(b) { return b && b.area && !core.usableArea(b.area) ? b.area : null; }
   // Where a scan's grid was centred, wrapped so it reads correctly inside right-to-left text.
   function centerLabel(sc) {
     var label = sc.center && sc.center.label;
@@ -53,7 +58,7 @@
       // really sat: the business may have had no point then, or a different one.
       var b = bizById(sc.businessId);
       var onBiz = hasPoint(b) && Math.abs(b.lat - sc.center.lat) < 1e-6 && Math.abs(b.lng - sc.center.lng) < 1e-6;
-      label = onBiz ? t('scan.center.biz') : sc.center.lat.toFixed(4) + ', ' + sc.center.lng.toFixed(4);
+      label = onBiz ? pointName(b) : sc.center.lat.toFixed(4) + ', ' + sc.center.lng.toFixed(4);
     }
     return '\u2068' + label + '\u2069';
   }
@@ -139,7 +144,41 @@
     S.scanId = scanId || (id ? latestScanId(id) : null);
     S.view = 'map';
     closeSide();
+    ensureArea(bizById(id));
     return loadPlaces(scan()).then(function () { renderAll(true); });
+  }
+
+  // A business saved before the app asked Google for service areas may have no point
+  // although Google does give its area. Ask once (one Place Details request, in the
+  // free monthly amount), keep the answer with the business, and redraw.
+  var areaAsked = {};
+  function ensureArea(b) {
+    if (!b || b.demo || !b.placeId || hasPoint(b) || b.areaChecked || areaAsked[b.id] || !hasKey()) return Promise.resolve(false);
+    areaAsked[b.id] = true;   // once per visit, also when it fails
+    return BRT.places.getPlace(b.placeId, b.lang).then(function (p) {
+      return store.get('businesses', b.id).then(function (cur) {
+        if (!cur || cur.placeId !== b.placeId) return false;
+        cur.areaChecked = true;
+        if (!hasPoint(cur)) {
+          cur.area = core.cleanArea(p.area);
+          if (typeof p.lat === 'number' && typeof p.lng === 'number') { cur.lat = p.lat; cur.lng = p.lng; cur.pointSource = 'google'; cur.spanKm = null; }
+          else if (core.usableArea(cur.area)) { cur.lat = cur.area.lat; cur.lng = cur.area.lng; cur.pointSource = 'area'; cur.spanKm = cur.area.spanKm; }
+        }
+        return store.put('businesses', cur).then(function () {
+          S.businesses = S.businesses.map(function (x) { return x.id === cur.id ? cur : x; });
+          if (S.bizId !== cur.id || S.view !== 'map') return true;
+          // A new-scan form that was still waiting for a centre opens on the point just found.
+          if (S.draft && S.draft.bizId === cur.id && !S.draft.center && hasPoint(cur)) {
+            var typed = S.draft.keywords;
+            openDraft(cur);
+            S.draft.keywords = typed;
+            renderPanel();
+          } else { renderPanel(); drawMap(false); }
+          renderTop();
+          return true;
+        });
+      });
+    }).catch(function () { return false; });
   }
 
   function openScan(id) {
@@ -361,9 +400,6 @@
       h('div', { class: 'panel-meta' }, t('res.center', { label: '' }), h('bdi', { text: centerLabel(sc) })));
   }
 
-  // A daily quota this small is what Google gives a demo key; say so next to the figure.
-  var SMALL_DAILY_QUOTA = 1000;
-
   // Which quota stopped a scan: 'day', 'minute', or '' (another reason, or Google did not say).
   function quotaStop(sc) {
     var e = sc.error;
@@ -399,7 +435,7 @@
     return h('div', { class: 'notice notice-warn', id: 'scan-notice' },
       h('span', { text: text }),
       limit ? h('span', { class: 'notice-sub', id: 'quota-limit',
-        text: t('run.quota.limit', { n: i18n.fmtNum(limit) }) + (limit <= SMALL_DAILY_QUOTA ? ' ' + t('run.quota.demo') : '') }) : null,
+        text: t('run.quota.limit', { n: i18n.fmtNum(limit) }) + ' ' + t('run.quota.raise') }) : null,
       h('button', { class: 'btn btn-sm', type: 'button', id: 'resume-scan', onclick: function () { resumeScan(sc); } }, ui.icon('play'), t('run.resume')));
   }
 
@@ -755,11 +791,12 @@
 
       h('div', { class: 'field' },
         h('span', { class: 'field-label', id: 'center-label', text: t('scan.center') }),
-        !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' } }, t('scan.center.needed'), ' ',
-          b.placeId ? h('button', { class: 'link-btn', type: 'button', id: 'set-biz-point', onclick: function () { setBusinessPoint(b); } }, t('scan.center.setPoint')) : null) : null,
+        !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' } },
+          wideArea(b) ? t('scan.center.wide', { n: i18n.fmtNum(Math.round(b.area.spanKm)) }) : t('scan.center.needed'), ' ',
+          b.placeId && !wideArea(b) ? h('button', { class: 'link-btn', type: 'button', id: 'set-biz-point', onclick: function () { setBusinessPoint(b); } }, t('scan.center.setPoint')) : null) : null,
         h('div', { class: 'chips', role: 'group', 'aria-labelledby': 'center-label' },
-          point ? h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': c0 && c0.isBiz ? 'true' : 'false',
-            onclick: function () { setCenter({ lat: b.lat, lng: b.lng, label: '', isBiz: true }); } }, t('scan.center.biz')) : null,
+          point ? h('button', { class: 'chip chip-btn', type: 'button', id: 'center-biz', 'aria-pressed': c0 && c0.isBiz ? 'true' : 'false',
+            onclick: function () { setCenter({ lat: b.lat, lng: b.lng, label: '', isBiz: true }); } }, pointName(b)) : null,
           recents.map(function (c) {
             var on = !!c0 && !c0.isBiz && sameSpot(c);
             return h('button', { class: 'chip chip-btn', type: 'button', 'aria-pressed': on ? 'true' : 'false',

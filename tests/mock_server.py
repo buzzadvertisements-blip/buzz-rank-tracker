@@ -17,6 +17,7 @@ import json
 import math
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -41,6 +42,8 @@ BODY_FIELDS = {"textQuery", "includedType", "includePureServiceAreaBusinesses", 
 
 CENTRE = (32.0853, 34.7818)  # Tel Aviv
 TARGET_ID = "ChIJtarget0000000000000000A"
+AREA_ID = "ChIJarea00000000000000000C"
+WIDE_ID = "ChIJwide00000000000000000D"
 STATS = {"ids": 0, "pro": 0, "ent": 0, "details": 0, "tiles": 0, "geo": 0, "flaky": 0}
 LOCK = threading.Lock()
 FLAKY_SEEN = set()
@@ -48,6 +51,8 @@ FLAKY_SEEN = set()
 # DAILY_ALLOWANCE, then get Google's own refusal until the "day" is reset.
 DAILY_ALLOWANCE = 5
 DAILY = {"used": 0, "queries": set()}
+# How long a Place Details answer is held back, to stand for a slow connection.
+SLOW = {"details_ms": 0}
 DAILY_REFUSAL = ("Quota exceeded for quota metric 'SearchTextRequest' and limit 'SearchTextRequest per day' "
                  "of service 'places.googleapis.com' for consumer 'project_number:123'.")
 
@@ -76,6 +81,16 @@ def build_world():
             "strength": 0.25 + next(rnd) * 0.7, "sab": False,
             "rating": round(3.5 + next(rnd) * 1.5, 1), "reviews": int(5 + next(rnd) * 400),
         })
+    # Two more service-area businesses, as the real API describes them: no location,
+    # but a "viewport" that is the bounds of the service area. One serves a region
+    # (the figures are a real answer), one a whole country. They sit far away and
+    # weak, so they never enter the result lists the other checks count on.
+    places.append({"id": AREA_ID, "name": "Area Test Plumber", "lat": -40.0, "lng": 100.0,
+                   "strength": 0.01, "sab": True, "rating": 4.6, "reviews": 41,
+                   "area": (31.2118, 34.73789, 32.84268, 35.26529)})
+    places.append({"id": WIDE_ID, "name": "Nationwide Test Movers", "lat": -41.0, "lng": 101.0,
+                   "strength": 0.01, "sab": True, "rating": 4.1, "reviews": 12,
+                   "area": (15.776013899999999, -173.2992296, 72.7087158, -66.3193754)})
     return places
 
 
@@ -123,6 +138,15 @@ def place_json(p, fields, prefix="places."):
     # Like the real API: a pure service-area business comes back with no address and no map point.
     if want("location") and not p["sab"]:
         out["location"] = {"latitude": p["lat"], "longitude": p["lng"]}
+    # The viewport frames a place with an address closely; for a service-area business it
+    # is the service area. The tracked business stands for one Google gives neither.
+    if want("viewport"):
+        if p.get("area"):
+            s, w, n, e = p["area"]
+            out["viewport"] = {"low": {"latitude": s, "longitude": w}, "high": {"latitude": n, "longitude": e}}
+        elif not p["sab"]:
+            out["viewport"] = {"low": {"latitude": p["lat"] - 0.00135, "longitude": p["lng"] - 0.00135},
+                               "high": {"latitude": p["lat"] + 0.00135, "longitude": p["lng"] + 0.00135}}
     if want("googleMapsUri"):
         out["googleMapsUri"] = "https://maps.google.com/?cid=%d&g_mp=Cidnb29nbGUubWFwcy5wbGFjZXM" % cid_of(p)
     if want("primaryTypeDisplayName"):
@@ -212,8 +236,14 @@ class Handler(BaseHTTPRequestHandler):
                 DAILY_ALLOWANCE = int(parse_qs(urlparse(self.path).query).get("n", ["5"])[0])
                 DAILY["used"] = 0
             return self.send_json(200, {"ok": True, "allowance": DAILY_ALLOWANCE})
+        if path == "/__slow":
+            # hold Place Details answers back, e.g. POST /__slow?ms=800
+            with LOCK:
+                SLOW["details_ms"] = int(parse_qs(urlparse(self.path).query).get("ms", ["0"])[0])
+            return self.send_json(200, {"ok": True, "details_ms": SLOW["details_ms"]})
         if path == "/__reset":
             with LOCK:
+                SLOW["details_ms"] = 0
                 for k in STATS:
                     STATS[k] = 0
                 DAILY["used"] = 0
@@ -361,6 +391,9 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 STATS["details"] += 1
                 STATS[tier] += 1
+                wait = SLOW["details_ms"]
+            if wait:
+                time.sleep(wait / 1000.0)
             return self.send_json(200, place_json(p, fields, prefix=""))
         return self.send_json(404, {"error": {"code": 404, "message": "not found", "status": "NOT_FOUND"}})
 

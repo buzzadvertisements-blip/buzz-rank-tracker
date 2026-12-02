@@ -351,8 +351,9 @@ def run(app_port, mock_port):
               abs(saved["lat"] - 32.0853) < 1e-6 and abs(saved["lng"] - 34.7818) < 1e-6 and saved["pointSource"] == "link", saved.get("pointSource"))
         check("the size of the area the link showed is kept", 30 < saved["spanKm"] < 45, saved.get("spanKm"))
         page.click("#new-scan")
-        check("the business location is now offered as a grid centre",
-              page.locator("#draft-form .chip-btn >> text=מיקום העסק").count() == 1)
+        # The business shows no address, so its point is named for what it is.
+        check("the point from the link is now offered as a grid centre",
+              page.inner_text("#center-biz") == "אמצע אזור השירות")
         page.click("#draft-form .form-title button")
         # a scan made elsewhere and saved without a centre name is not relabelled "business location"
         haifa_label = state("S.scans.find(s => s.id === S.scanId).center.label")
@@ -437,7 +438,8 @@ def run(app_port, mock_port):
         day = page.evaluate("BRT.store.getDay()")
         check("what the key allowed today is measured and shown",
               day["usedUp"] and day["limit"] == day["n"] and day["n"] >= 5 and page.is_visible("#quota-limit")
-              and str(day["limit"]) in page.inner_text("#quota-limit").replace(",", ""), day)
+              and str(day["limit"]) in page.inner_text("#quota-limit").replace(",", "")
+              and "בעמוד המכסות" in page.inner_text("#quota-limit"), day)
         shot("12b-daily-quota")
         page.click("#new-scan")
         check("a new scan is warned that the day's quota is gone", "נגמרה" in page.inner_text("#quota-note"))
@@ -679,10 +681,134 @@ def run(app_port, mock_port):
         p3.wait_for_function("(n) => BRT.app.state.scans.length > n", arg=n3, timeout=10000)
         p3.wait_for_function("() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')", timeout=60000)
         p3.wait_for_timeout(350)
-        check("a scan centred on the point from the link is labelled as the business location",
-              "מיקום העסק" in p3.inner_text("#panel") and p3.evaluate("BRT.app.state.scans.find(s => !s.demo).status") == "done")
+        check("a scan centred on the point from the link says so",
+              "מרכז הרשת: \u2068אמצע אזור השירות" in p3.inner_text("#panel") and p3.evaluate("BRT.app.state.scans.find(s => !s.demo).status") == "done")
         check("link flow: no script errors", p3_problems == [], p3_problems[:5])
         ctx3.close()
+
+        # ── 8c. a business with no displayed address: its service area, from Google ─
+        # Google's API gives such a business no location, but it does give the bounds
+        # of its service area. The middle of that is the point Google Maps shows.
+        ctx4 = browser.new_context(viewport={"width": 1440, "height": 860}, locale="he-IL")
+        ctx4.add_init_script(init)
+        p4 = ctx4.new_page()
+        p4_problems = []
+        p4.on("console", lambda m: p4_problems.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text else None)
+        p4.on("pageerror", lambda e: p4_problems.append("pageerror: " + str(e)))
+        p4.goto(base)
+        p4.wait_for_selector('html[data-ready="1"]')
+        p4.evaluate("BRT.store.saveSettings({ apiKey: 'TEST-KEY-OK' })")
+        p4.reload()
+        p4.wait_for_selector('html[data-ready="1"]')
+
+        def biz4(name):
+            return p4.evaluate("(n) => BRT.app.state.businesses.find(b => b.name === n)", name)
+
+        def add4(search):
+            p4.click("#add-biz")
+            p4.wait_for_selector("#biz-search")
+            p4.fill("#biz-search", search)
+            p4.click("#biz-search-btn")
+            p4.wait_for_selector("#biz-cands .cand")
+            p4.click("#biz-cands .cand")
+            p4.wait_for_selector("#biz-picked")
+
+        add4("Area Test")
+        check("a business with no address gets the middle of its service area without asking",
+              "אמצע אזור השירות" in p4.inner_text("#biz-point-set") and "32.02724, 35.00159" in p4.inner_text("#biz-point-set")
+              and p4.locator("#biz-point-q").count() == 0, p4.inner_text("#biz-point"))
+        p4.screenshot(path=os.path.join(OUT, "11e-area-point.png"))
+        p4.click("#biz-point-change")
+        check("the point can be replaced by hand, and put back", p4.is_visible("#biz-point-q") and p4.is_visible("#biz-point-area"))
+        p4.click("#biz-point-area")
+        p4.wait_for_selector("#biz-point-set")
+        p4.fill("#biz-kw", "אינסטלטור")
+        p4.keyboard.press("Enter")
+        p4.click("#biz-save")
+        p4.wait_for_selector("#draft-form")
+        ab = biz4("Area Test Plumber")
+        check("the point is saved as the middle of the service area",
+              abs(ab["lat"] - 32.02724) < 1e-6 and abs(ab["lng"] - 35.00159) < 1e-6 and ab["pointSource"] == "area"
+              and ab["areaChecked"] is True and 175 < ab["spanKm"] < 185 and 175 < ab["area"]["spanKm"] < 185, ab)
+        d4 = p4.evaluate("() => BRT.app.state.draft")
+        check("the first scan opens around it, with a spacing sized to the area",
+              d4["center"] is not None and d4["center"]["isBiz"] and abs(d4["center"]["lat"] - 32.02724) < 1e-6 and d4["spacingKm"] == 20
+              and p4.is_visible("#span-hint") and "180" in p4.inner_text("#span-hint") and p4.locator("#center-needed").count() == 0
+              and p4.inner_text("#center-biz") == "אמצע אזור השירות", d4)
+        p4.screenshot(path=os.path.join(OUT, "11f-first-scan-from-area.png"))
+        p4.click("#draft-form .chip-btn >> text=אינסטלטור")
+        p4.select_option("#scan-grid", "3")
+        n4 = p4.evaluate("BRT.app.state.scans.length")
+        p4.click("#start-scan")
+        p4.wait_for_function("(n) => BRT.app.state.scans.length > n", arg=n4, timeout=10000)
+        idle4 = "() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')"
+        p4.wait_for_function(idle4, timeout=60000)
+        p4.wait_for_timeout(350)
+        check("a scan around it says where it was centred",
+              "מרכז הרשת: \u2068אמצע אזור השירות" in p4.inner_text("#panel") and p4.evaluate("BRT.app.state.scans.find(s => !s.demo).status") == "done")
+
+        add4("Nationwide Test")
+        check("a service area the size of a country gets no point, and the dialog says why",
+              "רחב מאוד" in p4.inner_text("#biz-point-wide") and "8,5" in p4.inner_text("#biz-point-wide")
+              and p4.locator("#biz-point-q").count() == 0 and p4.locator("#biz-point-set").count() == 0, p4.inner_text("#biz-point"))
+        p4.screenshot(path=os.path.join(OUT, "11g-area-too-wide.png"))
+        p4.click("#biz-save")
+        p4.wait_for_selector("#center-needed")
+        wb = biz4("Nationwide Test Movers")
+        check("it is saved without a point, with the area Google gave",
+              wb["lat"] is None and wb["pointSource"] == "" and wb["areaChecked"] is True and wb["area"]["spanKm"] > 5000, wb)
+        check("its new-scan form asks for a city, and explains",
+              "רחב מאוד" in p4.inner_text("#center-needed") and p4.locator("#set-biz-point").count() == 0
+              and p4.evaluate("BRT.app.state.draft.center") is None)
+        p4.click("#draft-form .form-title button")
+
+        # businesses saved before the app asked Google for service areas: looked up once, when opened
+        p4.evaluate("""() => BRT.store.getAll('businesses').then(all => Promise.all(all.filter(b => !b.demo).map(b => {
+            b.lat = null; b.lng = null; b.pointSource = ''; b.spanKm = null; delete b.area; delete b.areaChecked;
+            return BRT.store.put('businesses', b); })))""")
+        post(mock + "/__reset")
+        p4.reload()
+        p4.wait_for_selector('html[data-ready="1"]')
+        check("opening the app alone looks nothing up", get_json(mock + "/__stats")["details"] == 0 and biz4("Area Test Plumber")["lat"] is None)
+        p4.click("#biz-list .biz-item >> text=Area Test Plumber")
+        p4.wait_for_function("() => typeof BRT.app.state.businesses.find(b => b.name === 'Area Test Plumber').lat === 'number'", timeout=10000)
+        ab2 = biz4("Area Test Plumber")
+        check("an older business with no point gets the middle of its service area when it is opened",
+              abs(ab2["lat"] - 32.02724) < 1e-6 and ab2["pointSource"] == "area" and ab2["areaChecked"] is True
+              and get_json(mock + "/__stats")["details"] == 1, ab2)
+        check("and its earlier scan is named for that point again", "מרכז הרשת: \u2068אמצע אזור השירות" in p4.inner_text("#panel"))
+        p4.click("#biz-list .biz-item >> text=Nationwide Test Movers")
+        p4.wait_for_function("() => BRT.app.state.businesses.find(b => b.name === 'Nationwide Test Movers').areaChecked === true", timeout=10000)
+        wb2 = biz4("Nationwide Test Movers")
+        check("a country-wide one is looked up once too, and stays without a point",
+              wb2["lat"] is None and wb2["area"]["spanKm"] > 5000 and get_json(mock + "/__stats")["details"] == 2, wb2)
+        p4.click("#biz-list .biz-item >> text=Area Test Plumber")
+        p4.click("#biz-list .biz-item >> text=Nationwide Test Movers")
+        p4.wait_for_timeout(500)
+        check("neither lookup is repeated", get_json(mock + "/__stats")["details"] == 2)
+        # on a slow connection the new-scan form may open first: it waits for a centre,
+        # then opens on the point as soon as Google answers, keeping what was typed
+        p4.evaluate("""() => BRT.store.getAll('businesses').then(all => { const b = all.find(x => x.name === 'Area Test Plumber');
+            b.lat = null; b.lng = null; b.pointSource = ''; b.spanKm = null; delete b.area; delete b.areaChecked;
+            return BRT.store.put('businesses', b).then(() => BRT.store.getAll('scans')).then(sc => Promise.all(sc.filter(s => s.businessId === b.id).map(s => BRT.store.remove('scans', s.id)))); })""")
+        post(mock + "/__slow?ms=1500")
+        p4.reload()
+        p4.wait_for_selector('html[data-ready="1"]')
+        p4.click("#biz-list .biz-item >> text=Area Test Plumber")
+        p4.click("#first-scan")
+        p4.wait_for_selector("#draft-form")
+        check("until Google answers, the form asks for a centre", p4.is_visible("#center-needed") and p4.evaluate("BRT.app.state.draft.center") is None)
+        p4.fill("#scan-kw", "אינסטלטור דחוף")
+        p4.keyboard.press("Enter")
+        p4.wait_for_function("() => BRT.app.state.draft && BRT.app.state.draft.center !== null", timeout=10000)
+        d5 = p4.evaluate("() => BRT.app.state.draft")
+        check("then it opens around the point, with what was typed still there",
+              d5["center"]["isBiz"] and abs(d5["center"]["lat"] - 32.02724) < 1e-6 and d5["spacingKm"] == 20
+              and d5["keywords"] == ["אינסטלטור דחוף"] and p4.locator("#center-needed").count() == 0
+              and p4.locator(".draft-dot").count() == 49, d5)
+        post(mock + "/__slow?ms=0")
+        check("service-area flow: no script errors", p4_problems == [], p4_problems[:5])
+        ctx4.close()
 
         # ── 9. English ─────────────────────────────────────────────────────────
         page.click("#nav-map")
