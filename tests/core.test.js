@@ -206,6 +206,24 @@ test('market and first-scan spacing follow where and how wide the business is', 
   assert.equal(core.suggestSpacingKm(null, 7, options), null);
 });
 
+test('daily quotas: which day it is at Google, when it starts over, what was refused', () => {
+  // 11:22 in Israel on 2 December is 01:22 that day in Los Angeles.
+  const now = new Date('2026-12-02T09:22:00Z');
+  assert.equal(core.usageDay(now), '2026-12-02');
+  assert.equal(core.nextQuotaReset(now).toISOString(), '2026-12-03T08:00:00.000Z');
+  // One second before Pacific midnight still belongs to the day before.
+  assert.equal(core.usageDay(new Date('2026-12-02T07:59:59Z')), '2026-12-01');
+  assert.equal(core.nextQuotaReset(new Date('2026-12-02T07:59:59Z')).toISOString(), '2026-12-02T08:00:00.000Z');
+  // In summer Los Angeles is seven hours behind UTC.
+  assert.equal(core.nextQuotaReset(new Date('2026-07-01T12:00:00Z')).toISOString(), '2026-07-02T07:00:00.000Z');
+
+  const perDay = "Quota exceeded for quota metric 'SearchTextRequest' and limit 'SearchTextRequest per day' of service 'places.googleapis.com' for consumer 'project_number:123'.";
+  assert.equal(core.quotaScope(perDay), 'day');
+  assert.equal(core.quotaScope(perDay.replace('per day', 'per minute per user')), 'minute');
+  assert.equal(core.quotaScope("Quota exceeded for quota metric 'SearchTextRequest'."), '');
+  assert.equal(core.quotaScope(undefined), '');
+});
+
 test('usage month follows Pacific time', () => {
   // 2026-12-01 05:00 UTC is still 30 November in Los Angeles
   assert.equal(core.usageMonth(new Date('2026-12-01T05:00:00Z')), '2026-11');

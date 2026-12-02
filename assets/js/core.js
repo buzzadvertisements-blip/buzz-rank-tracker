@@ -385,6 +385,43 @@
     }
   }
 
+  // Google counts daily quotas per Pacific-time day. This is that day, as 'YYYY-MM-DD'.
+  function usageDay(date) {
+    var d = date || new Date();
+    try {
+      var parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+      var get = function (type) { return parts.filter(function (p) { return p.type === type; })[0].value; };
+      return get('year') + '-' + get('month') + '-' + get('day');
+    } catch (e) {
+      return new Date(d.getTime() - 8 * 3600000).toISOString().slice(0, 10);
+    }
+  }
+
+  // When Google's daily quotas next start over: midnight Pacific time. (On the two
+  // days a year the clocks change there, this is an hour off.)
+  function nextQuotaReset(date) {
+    var d = date || new Date();
+    var since;
+    try {
+      var parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(d);
+      var num = function (type) { return parseInt(parts.filter(function (p) { return p.type === type; })[0].value, 10) || 0; };
+      since = ((num('hour') % 24) * 3600 + num('minute') * 60 + num('second')) * 1000 + d.getMilliseconds();
+    } catch (e) {
+      var pst = new Date(d.getTime() - 8 * 3600000);
+      since = pst.getUTCHours() * 3600000 + pst.getUTCMinutes() * 60000 + pst.getUTCSeconds() * 1000 + pst.getUTCMilliseconds();
+    }
+    return new Date(d.getTime() + 86400000 - since);
+  }
+
+  // Which of its quotas Google says ran out, from the wording of its refusal:
+  // 'day', 'minute', or '' when it does not say.
+  function quotaScope(message) {
+    var s = String(message || '');
+    if (/per day/i.test(s)) return 'day';
+    if (/per minute/i.test(s)) return 'minute';
+    return '';
+  }
+
   function normKeyword(k) { return String(k || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
 
   // "ChIJ…" style place ids, or a Maps link that carries one. Returns '' if none.
@@ -563,6 +600,7 @@
     extractPlaceId: extractPlaceId, extractLatLng: extractLatLng, extractPlaceName: extractPlaceName,
     extractCid: extractCid, cidOfUri: cidOfUri, parseMapsLink: parseMapsLink,
     marketForPoint: marketForPoint, suggestSpacingKm: suggestSpacingKm,
+    usageDay: usageDay, nextQuotaReset: nextQuotaReset, quotaScope: quotaScope,
     clamp: clamp, round6: round6
   };
 });

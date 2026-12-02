@@ -44,6 +44,12 @@ TARGET_ID = "ChIJtarget0000000000000000A"
 STATS = {"ids": 0, "pro": 0, "ent": 0, "details": 0, "tiles": 0, "geo": 0, "flaky": 0}
 LOCK = threading.Lock()
 FLAKY_SEEN = set()
+# A key's daily quota: searches whose text contains DAILYCAP share an allowance of
+# DAILY_ALLOWANCE, then get Google's own refusal until the "day" is reset.
+DAILY_ALLOWANCE = 5
+DAILY = {"used": 0, "queries": set()}
+DAILY_REFUSAL = ("Quota exceeded for quota metric 'SearchTextRequest' and limit 'SearchTextRequest per day' "
+                 "of service 'places.googleapis.com' for consumer 'project_number:123'.")
 
 
 def lcg(seed):
@@ -199,10 +205,19 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
+        if path == "/__daily":
+            # set the daily allowance for DAILYCAP searches, e.g. POST /__daily?n=1000
+            global DAILY_ALLOWANCE
+            with LOCK:
+                DAILY_ALLOWANCE = int(parse_qs(urlparse(self.path).query).get("n", ["5"])[0])
+                DAILY["used"] = 0
+            return self.send_json(200, {"ok": True, "allowance": DAILY_ALLOWANCE})
         if path == "/__reset":
             with LOCK:
                 for k in STATS:
                     STATS[k] = 0
+                DAILY["used"] = 0
+                DAILY["queries"] = set()
             return self.send_json(200, {"ok": True})
         if path != "/v1/places:searchText":
             return self.send_json(404, {"error": {"code": 404, "message": "not found", "status": "NOT_FOUND"}})
@@ -253,6 +268,14 @@ class Handler(BaseHTTPRequestHandler):
         if "QUOTA" in query:
             return self.send_json(*error(429, "RESOURCE_EXHAUSTED", "Quota exceeded for quota metric 'SearchTextRequest'.",
                                          "RATE_LIMIT_EXCEEDED"))
+        if "DAILYCAP" in query:
+            with LOCK:
+                DAILY["queries"].add(query)
+                allowed = DAILY["used"] < DAILY_ALLOWANCE
+                if allowed:
+                    DAILY["used"] += 1
+            if not allowed:
+                return self.send_json(*error(429, "RESOURCE_EXHAUSTED", DAILY_REFUSAL, "RATE_LIMIT_EXCEEDED"))
         if "FLAKY" in query:
             # the first attempt for each distinct point fails, the retry succeeds
             key = (query, lat, lng, body.get("pageToken"))
@@ -294,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path == "/__stats":
             with LOCK:
-                return self.send_json(200, dict(STATS))
+                return self.send_json(200, dict(STATS, daily_queries=sorted(DAILY["queries"])))
         if path == "/__expected":
             q = parse_qs(url.query)
             lat = float(q["lat"][0]); lng = float(q["lng"][0]); depth = int(q.get("depth", ["20"])[0])

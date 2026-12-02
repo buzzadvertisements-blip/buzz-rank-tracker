@@ -11,7 +11,7 @@
 (function () {
   'use strict';
   var BRT = window.BRT = window.BRT || {};
-  var store = BRT.store;
+  var store = BRT.store, core = BRT.core;
 
   var GOOGLE_BASE = 'https://places.googleapis.com/v1';
 
@@ -56,7 +56,10 @@
     else if (status === 401 || status === 403) kind = 'key';
     else if (status >= 500) kind = 'server';
     else kind = 'bad';
-    return new PlacesError(kind, msg, { status: status, reason: reason });
+    var e = new PlacesError(kind, msg, { status: status, reason: reason });
+    // Google names the quota that ran out: the day's, or the per-minute rate.
+    e.scope = kind === 'quota' ? core.quotaScope(msg) : '';
+    return e;
   }
 
   // Global pacing: at most ~5 request starts per second across all workers.
@@ -94,7 +97,11 @@
         if (body) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
         return fetch(apiBase() + path, init);
       }).then(function (res) {
-        if (res.ok) return res.json();
+        if (res.ok) {
+          // Every text search counts toward the key's daily quota, whatever it asks for.
+          if (path === '/places:searchText') store.addSearch(1);
+          return res.json();
+        }
         return res.json().catch(function () { return null; }).then(function (j) { throw classify(res.status, j); });
       }, function (e) {
         if (e && e.name === 'AbortError') throw e;
@@ -106,7 +113,10 @@
         // before treating the allowance as used up.
         var retryable = e.kind === 'quota' || e.kind === 'server' || e.kind === 'network';
         var maxAttempts = (opts && opts.retries !== undefined) ? opts.retries : 3;
-        if (!retryable || attempt > maxAttempts) throw e;
+        if (!retryable || attempt > maxAttempts) {
+          if (e.kind === 'quota' && e.scope === 'day' && path === '/places:searchText') store.markDayUsedUp();
+          throw e;
+        }
         var wait = e.kind === 'quota' ? 4000 * attempt : 800 * attempt;
         if (window.__BRT_FAST_RETRY__ && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) wait = 30; // tests only
         return sleep(wait, signal).then(once);
