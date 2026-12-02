@@ -16,6 +16,11 @@
   var listeners = [];
   var queue = [];
   var current = null;          // { scan, abort }
+  // The runner is taken although no scan is "current": the next scan is being
+  // loaded, or the end of the last one is still being handled. Without this, two
+  // scans queued in the same moment both found the runner free and ran together.
+  var hold = false;
+  var loadingId = null;        // the scan being loaded while "hold" is set
   var ratingsUnavailable = false; // set when the key refuses the ratings tier (e.g. a demo key)
 
   function on(fn) { listeners.push(fn); return function () { listeners = listeners.filter(function (f) { return f !== fn; }); }; }
@@ -222,37 +227,64 @@
       if (pending === 0) {
         scan.status = 'done';
         scan.completedAt = new Date().toISOString();
+        delete scan.stoppedAt;
       } else {
         scan.status = 'incomplete';
+        scan.stoppedAt = new Date().toISOString();
         if (signal.aborted) scan.note = 'canceled';
-        else if (err && err.kind) { scan.note = err.kind; scan.error = { kind: err.kind, message: String(err.message || '') }; }
+        else if (err && err.kind) { scan.note = err.kind; scan.error = { kind: err.kind, message: String(err.message || ''), scope: err.scope || '' }; }
         else if (err) { scan.note = 'unknown'; scan.error = { kind: 'unknown', message: String(err.message || err) }; }
         else scan.note = 'failed';
       }
       summarise(scan);
       return store.put('scans', scan).catch(function () {}).then(function () {
-        // Clear "current" before announcing the end, so listeners already see the runner as free.
-        if (current && current.scan === scan) current = null;
+        // Clear "current" before announcing the end, so listeners see no scan running,
+        // but keep the runner held until the queue has been dealt with (see pump).
+        if (current && current.scan === scan) { current = null; hold = true; }
         emit('end', scan);
       });
     });
   }
 
   function pump() {
-    if (current || !queue.length) return;
+    if (current || hold || !queue.length) return;
     var id = queue.shift();
+    hold = true; loadingId = id;
     store.get('scans', id).then(function (scan) {
-      if (!scan) { pump(); return; }
+      var taken = loadingId !== id;   // stop() cancelled it while it was loading
+      loadingId = null;
+      if (!scan || taken) { hold = false; pump(); return; }
       var abort = new AbortController();
       var slot = { scan: scan, abort: abort, done: null };
-      current = slot;
+      current = slot; hold = false;
       slot.done = run(scan, abort).then(function () {
-        if (current === slot) current = null;
+        // Once Google says the day's quota is gone, the scans still waiting would
+        // only be refused too: park them with the same explanation, ready to resume.
+        return dayQuotaGone(scan) ? parkQueue(scan.error) : null;
+      }).then(function () {
+        hold = false;
         pump();
-        if (!current && !queue.length) emit('idle', scan);
+        if (!current && !hold && !queue.length) emit('idle', scan);
       });
       return slot.done;
-    }).catch(function (e) { console.error(e); current = null; pump(); });
+    }).catch(function (e) { console.error(e); loadingId = null; hold = false; current = null; pump(); });
+  }
+
+  function dayQuotaGone(scan) {
+    var e = scan.error;
+    return scan.status === 'incomplete' && scan.note === 'quota' && !!e && (e.scope || core.quotaScope(e.message)) === 'day';
+  }
+  function parkQueue(error) {
+    var waiting = queue.slice(); queue = [];
+    return Promise.all(waiting.map(function (id) {
+      return store.get('scans', id).then(function (s) {
+        if (!s) return;
+        s.status = 'incomplete'; s.note = 'quota'; s.stoppedAt = new Date().toISOString();
+        s.error = { kind: error.kind, message: error.message, scope: error.scope || '' };
+        summarise(s);
+        return store.put('scans', s).then(function () { emit('end', s); });
+      });
+    })).catch(function (e) { console.error(e); });
   }
 
   function enqueue(scanId) {
@@ -264,6 +296,7 @@
   // the running scan has saved its final state, so callers can safely delete it.
   function stop() {
     var dropped = queue.slice(); queue = [];
+    if (loadingId) { dropped.push(loadingId); loadingId = null; } // caught between the queue and the runner
     var running = current && current.done ? current.done : Promise.resolve();
     if (current) current.abort.abort();
     return Promise.all([running].concat(dropped.map(function (id) {
@@ -288,7 +321,7 @@
     on: on, enqueue: enqueue, stop: stop, recover: recover, demoFill: demoFill,
     current: function () { return current ? current.scan : null; },
     queued: function () { return queue.slice(); },
-    isBusy: function () { return !!current || queue.length > 0; },
+    isBusy: function () { return !!current || hold || queue.length > 0; },
     doneCount: doneCount, pendingCount: pendingCount, summarise: summarise
   };
 })();

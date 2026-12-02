@@ -56,6 +56,16 @@
     'err.referrer': 'המפתח מוגבל לאתרים אחרים. מוסיפים את הכתובת של האפליקציה לאתרים המורשים של המפתח, או מסירים את ההגבלה.',
     'err.billing': 'בפרויקט של המפתח אין חשבון חיוב פעיל. מפתח הדגמה לא דורש חיוב; מפתח רגיל כן.',
     'err.quota': 'המכסה של המפתח נוצלה לעכשיו. מה שנסרק נשמר, ואפשר להמשיך את הסריקה מאוחר יותר.',
+    'run.quota.day': 'המכסה היומית של המפתח בגוגל נגמרה. היא מתחדשת {when}, ואז אפשר להמשיך את הסריקה. מה שנסרק נשמר.',
+    'run.quota.dayOver': 'הסריקה נעצרה כי המכסה היומית של המפתח נגמרה. עכשיו אפשר להמשיך אותה.',
+    'run.quota.minute': 'גוגל הגבילה את קצב הבקשות של המפתח. מה שנסרק נשמר; המתינו דקה ולחצו "המשך הסריקה".',
+    'run.quota.limit': 'לפי מה שנמדד כאן, המפתח הזה מאפשר כ־{n} חיפושים ביום.',
+    'run.quota.demo': 'מכסה קטנה כזאת אופיינית למפתח הדגמה של גוגל. במפתח רגיל עם חשבון חיוב המכסה גדולה בהרבה.',
+    'scan.quota.usedUp': 'המכסה היומית של המפתח נגמרה. סריקה שתתחיל עכשיו תיעצר מיד, ואפשר יהיה להמשיך אותה {when}.',
+    'scan.quota.short': 'הסריקה צריכה עד {need} חיפושים, והמפתח הזה מאפשר כ־{limit} ביום (נשארו היום כ־{left}). היא עלולה להיעצר באמצע, ואז אפשר יהיה להמשיך אותה {when}.',
+    'when.today': 'היום ב־{t}',
+    'when.tomorrow': 'מחר ב־{t}',
+    'when.date': 'ב־{d} ב־{t}',
     'err.network': 'אין חיבור לגוגל. בדקו את החיבור לאינטרנט ונסו שוב.',
     'err.server': 'גוגל החזירה שגיאה זמנית. נסו שוב בעוד רגע.',
     'err.bad': 'גוגל לא קיבלה את הבקשה: {msg}',
@@ -358,6 +368,16 @@
     'err.referrer': 'The key is restricted to other websites. Add this app\'s address to the key\'s allowed websites, or remove the restriction.',
     'err.billing': 'The key\'s project has no active billing account. A demo key needs no billing; a standard key does.',
     'err.quota': 'The key\'s allowance is used up for now. What was scanned is saved and you can resume later.',
+    'run.quota.day': 'The key\'s daily quota at Google is used up. It starts over {when}, and then you can resume the scan. What was scanned is saved.',
+    'run.quota.dayOver': 'The scan stopped because the key\'s daily quota was used up. You can resume it now.',
+    'run.quota.minute': 'Google limited the key\'s request rate. What was scanned is saved; wait a minute and press "Resume scan".',
+    'run.quota.limit': 'From what was measured here, this key allows about {n} searches a day.',
+    'run.quota.demo': 'A quota this small is typical of a Google demo key. A standard key with a billing account allows far more.',
+    'scan.quota.usedUp': 'The key\'s daily quota is used up. A scan started now stops at once, and you can resume it {when}.',
+    'scan.quota.short': 'The scan needs up to {need} searches, and this key allows about {limit} a day (about {left} left today). It may stop partway, and then you can resume it {when}.',
+    'when.today': 'today at {t}',
+    'when.tomorrow': 'tomorrow at {t}',
+    'when.date': 'on {d} at {t}',
     'err.network': 'Can\'t reach Google. Check your internet connection and try again.',
     'err.server': 'Google returned a temporary error. Try again in a moment.',
     'err.bad': 'Google did not accept the request: {msg}',
@@ -650,6 +670,17 @@
     if (isNaN(d.getTime())) return '–';
     return new Intl.DateTimeFormat(locale(lang), { day: 'numeric', month: 'numeric' }).format(d);
   }
+  // A moment in the coming days, in the reader's own time: "today at 10:00".
+  function fmtWhen(date, lang) {
+    var d = new Date(date);
+    if (isNaN(d.getTime())) return '–';
+    var time = new Intl.DateTimeFormat(locale(lang), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    var dayStart = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var days = Math.round((dayStart(d) - dayStart(new Date())) / 86400000);
+    if (days === 0) return t('when.today', { t: time }, lang);
+    if (days === 1) return t('when.tomorrow', { t: time }, lang);
+    return t('when.date', { d: new Intl.DateTimeFormat(locale(lang), { day: 'numeric', month: 'short' }).format(d), t: time }, lang);
+  }
   function fmtDistance(km, lang) {
     if (km < 1) return t('unit.m', { n: fmtNum(Math.round(km * 1000 / 10) * 10, 0, lang) }, lang);
     return t('unit.km', { n: fmtNum(km, km % 1 === 0 ? 0 : 1, lang) }, lang);
@@ -657,6 +688,6 @@
 
   return {
     dict: dict, t: t, setLang: setLang, getLang: getLang, dir: dir, locale: locale,
-    fmtNum: fmtNum, fmtPct: fmtPct, fmtDate: fmtDate, fmtShortDate: fmtShortDate, fmtDistance: fmtDistance
+    fmtNum: fmtNum, fmtPct: fmtPct, fmtDate: fmtDate, fmtShortDate: fmtShortDate, fmtDistance: fmtDistance, fmtWhen: fmtWhen
   };
 });

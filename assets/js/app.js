@@ -361,6 +361,30 @@
       h('div', { class: 'panel-meta' }, t('res.center', { label: '' }), h('bdi', { text: centerLabel(sc) })));
   }
 
+  // A daily quota this small is what Google gives a demo key; say so next to the figure.
+  var SMALL_DAILY_QUOTA = 1000;
+
+  // Which quota stopped a scan: 'day', 'minute', or '' (another reason, or Google did not say).
+  function quotaStop(sc) {
+    var e = sc.error;
+    return e && e.kind === 'quota' ? (e.scope || core.quotaScope(e.message)) : '';
+  }
+  // Why a scan stopped on an error, in words. A used-up daily quota says when it starts over.
+  function stopText(sc) {
+    var scope = quotaStop(sc);
+    if (scope === 'day') {
+      var stopped = new Date(sc.stoppedAt || sc.createdAt);
+      var reset = core.nextQuotaReset(stopped);
+      // Resumable again: the quota has started over, or the key has worked since
+      // (it was upgraded to a billing account, or replaced).
+      var day = store.getDay();
+      var open = Date.now() >= reset.getTime() || (!day.usedUp && day.okAt > stopped.getTime());
+      return open ? t('run.quota.dayOver') : t('run.quota.day', { when: i18n.fmtWhen(reset) });
+    }
+    if (scope === 'minute') return t('run.quota.minute');
+    return dialogs.errText(sc.error || { kind: sc.note });
+  }
+
   function scanNotice(sc) {
     if (sc.status === 'done' || sc.status === 'running') return null;
     if (sc.status === 'queued') return h('div', { class: 'notice' }, t('run.queuedNote'));
@@ -369,9 +393,13 @@
     if (sc.note === 'canceled') text = t('run.incomplete.canceled', { done: done, total: total });
     else if (sc.note === 'interrupted') text = t('run.incomplete.interrupted', { done: done, total: total });
     else if (sc.note === 'failed') text = t('run.incomplete.failed', { done: done, total: total });
-    else text = dialogs.errText(sc.error || { kind: sc.note });
+    else text = stopText(sc);
+    // What this key has allowed in a day, once that has been measured.
+    var limit = quotaStop(sc) === 'day' ? store.getDay().limit : null;
     return h('div', { class: 'notice notice-warn', id: 'scan-notice' },
       h('span', { text: text }),
+      limit ? h('span', { class: 'notice-sub', id: 'quota-limit',
+        text: t('run.quota.limit', { n: i18n.fmtNum(limit) }) + (limit <= SMALL_DAILY_QUOTA ? ' ' + t('run.quota.demo') : '') }) : null,
       h('button', { class: 'btn btn-sm', type: 'button', id: 'resume-scan', onclick: function () { resumeScan(sc); } }, ui.icon('play'), t('run.resume')));
   }
 
@@ -658,6 +686,18 @@
     var points = d.gridSize * d.gridSize;
     var extent = Math.round(d.spacingKm * (d.gridSize - 1) * 10) / 10;
     var requests = points * (d.depth > 20 ? 3 : 1);
+    // A key with a small daily quota (Google's demo keys): say so before the scan
+    // starts, not after it stops halfway. Each keyword is a scan of its own.
+    var quotaNote = '';
+    if (!demo) {
+      var day = store.getDay();
+      var need = requests * Math.max(1, d.keywords.length);
+      var when = i18n.fmtWhen(core.nextQuotaReset());
+      if (day.usedUp) quotaNote = t('scan.quota.usedUp', { when: when });
+      else if (day.limit && need > day.limit - day.n) {
+        quotaNote = t('scan.quota.short', { need: i18n.fmtNum(need), limit: i18n.fmtNum(day.limit), left: i18n.fmtNum(Math.max(0, day.limit - day.n)), when: when });
+      }
+    }
 
     var chips = ui.chipInput({ id: 'scan-kw', values: d.keywords, placeholder: t('scan.keywords.ph'),
       onChange: function () { d.error = ''; drawSuggest(); } });
@@ -750,7 +790,8 @@
 
       h('div', { class: 'plan', id: 'scan-plan' },
         h('strong', { text: t('scan.summary', { n: points, w: i18n.fmtNum(extent, extent % 1 ? 1 : 0) }) }),
-        h('div', { text: demo ? t('scan.cost.demo') : t('scan.cost.real', { n: requests }) })),
+        h('div', { text: demo ? t('scan.cost.demo') : t('scan.cost.real', { n: requests }) }),
+        quotaNote ? h('div', { class: 'plan-warn', id: 'quota-note', text: quotaNote }) : null),
 
       h('details', { class: 'adv', open: d.advOpen, ontoggle: function (e) { d.advOpen = e.target.open; } },
         h('summary', { text: t('scan.advanced') }),
@@ -1048,7 +1089,7 @@
       if (mine) loadPlaces(evt.scan).then(function () { renderPanel(); drawMap(false); renderLegend(); });
       if (S.view === 'scans') renderScansPage();
       // The panel explains an interrupted scan when it is on screen; otherwise say so in a toast.
-      if (!mine && evt.scan.status === 'incomplete' && evt.scan.error) ui.toast(dialogs.errText(evt.scan.error), 6000);
+      if (!mine && evt.scan.status === 'incomplete' && evt.scan.error) ui.toast(stopText(evt.scan), 6000);
     }
     renderProgress();
   }

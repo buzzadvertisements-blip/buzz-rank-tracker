@@ -113,6 +113,7 @@
   var LS_SETTINGS = 'brt.settings';
   var LS_USAGE = 'brt.usage';
   var LS_SEEDED = 'brt.seeded';
+  var LS_DAY = 'brt.day';
 
   var DEFAULTS = {
     apiKey: '',
@@ -159,6 +160,9 @@
   }
   function saveSettings(patch) {
     var s = getSettings();
+    // What was measured about one key's daily quota says nothing about another key,
+    // and a scan the old key could not finish may well go through with this one.
+    if (patch.apiKey !== undefined && patch.apiKey !== s.apiKey) lsSet(LS_DAY, { okAt: Date.now() });
     Object.keys(patch).forEach(function (k) {
       if (k === 'caps') {
         s.caps = { pro: capValue(patch.caps.pro, s.caps.pro, FREE.pro), ent: capValue(patch.caps.ent, s.caps.ent, FREE.ent) };
@@ -185,6 +189,42 @@
     var next = {}; next[month] = u; // older months are dropped
     lsSet(LS_USAGE, next);
   }
+  // ── Today's searches, and what the key allowed on a day it ran out ──────────
+  // Google counts a key's daily quota per Pacific-time day and does not publish
+  // the figure for its demo keys. "limit" is therefore measured: how many searches
+  // had gone through, in this browser, when Google last said the day's quota was
+  // used up. It is an estimate, and other browsers using the same key are not counted.
+  // "okAt" is when the key last showed it works: a search went through, or the key
+  // was replaced.
+  function getDay() {
+    var today = core.usageDay();
+    var d = lsGet(LS_DAY, null) || {};
+    var same = d.day === today;
+    return {
+      day: today, n: same ? (d.n || 0) : 0, usedUp: same && !!d.usedUp,
+      limit: typeof d.limit === 'number' && d.limit > 0 ? d.limit : null, limitDay: d.limitDay || '',
+      okAt: typeof d.okAt === 'number' ? d.okAt : 0
+    };
+  }
+  function addSearch(n) {
+    var d = getDay();
+    d.n += (n || 1);
+    // A search that goes through says the quota is not used up (a new day, or the
+    // key was upgraded), and going past the measured figure says it was too low.
+    d.usedUp = false; d.okAt = Date.now();
+    if (d.limit && d.n > d.limit) { d.limit = null; d.limitDay = ''; }
+    lsSet(LS_DAY, d);
+  }
+  // Google refused a search because the key's daily quota is used up.
+  function markDayUsedUp() {
+    var d = getDay();
+    d.usedUp = true;
+    // Refusals on the same day keep the highest count; a later day measures afresh.
+    var n = d.limitDay === d.day && d.limit ? Math.max(d.limit, d.n) : d.n;
+    if (n > 0) { d.limit = n; d.limitDay = d.day; }
+    lsSet(LS_DAY, d);
+  }
+
   // Is there room under the user's cap for one more request of this kind?
   function underCap(kind) {
     var cap = getSettings().caps[kind];
@@ -223,6 +263,7 @@
     getPlaces: getPlaces, isFresh: isFresh,
     getSettings: getSettings, saveSettings: saveSettings, FREE: FREE,
     getUsage: getUsage, addUsage: addUsage, underCap: underCap,
+    getDay: getDay, addSearch: addSearch, markDayUsedUp: markDayUsedUp,
     exportAll: exportAll, importAll: importAll,
     isSeeded: function () { return !!lsGet(LS_SEEDED, false); },
     markSeeded: function () { lsSet(LS_SEEDED, true); },
