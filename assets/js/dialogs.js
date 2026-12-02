@@ -93,6 +93,9 @@
     return 'custom';
   }
 
+  // Is the business's point something other than a location of its own?
+  function derived(b) { return b.pointSource === 'link' || b.pointSource === 'area'; }
+
   // opts: { business (when editing), onSaved(business), onDeleted(id) }
   function openBusiness(opts) {
     opts = opts || {};
@@ -103,15 +106,16 @@
       lang: editing ? (editing.lang || dflt.lang) : dflt.lang,
       region: editing ? (editing.region || dflt.region) : dflt.region,
       keywords: editing ? (editing.keywords || []).slice() : [],
-      // picked.lat/lng are what Google's API gave. A point read from a Maps link
-      // is kept apart in "point", because the API gave this business none.
+      // picked.lat/lng are the business's own location, as Google's API gave it. A
+      // business the API gave none keeps its point apart in "point": the middle of its
+      // service area ('area'), or one read from its Maps link ('link').
       picked: editing && editing.placeId ? {
         id: editing.placeId, name: editing.name, address: editing.address || '',
-        lat: editing.pointSource === 'link' ? null : editing.lat, lng: editing.pointSource === 'link' ? null : editing.lng,
-        uri: editing.uri || '', type: editing.type || '', sab: !!editing.sab
+        lat: derived(editing) ? null : editing.lat, lng: derived(editing) ? null : editing.lng,
+        uri: editing.uri || '', type: editing.type || '', sab: !!editing.sab, area: core.cleanArea(editing.area)
       } : null,
-      point: editing && editing.pointSource === 'link' && typeof editing.lat === 'number' && typeof editing.lng === 'number'
-        ? { lat: editing.lat, lng: editing.lng, spanKm: editing.spanKm || null } : null,
+      point: editing && derived(editing) && typeof editing.lat === 'number' && typeof editing.lng === 'number'
+        ? { lat: editing.lat, lng: editing.lng, spanKm: editing.spanKm || null, source: editing.pointSource } : null,
       link: null,       // the Maps link the search was made from, if any
       candidates: null
     };
@@ -145,31 +149,43 @@
 
         var SHORT_LINK = /(maps\.app\.goo\.gl|goo\.gl\/maps|share\.google|g\.co\/kgs)/i;
 
-        // Choose a search result. When the search came from a Maps link and Google's
-        // API gives this business no point, the link's point is used, unless the link
-        // is known to belong to a different business.
+        function areaPoint(c) { return { lat: c.area.lat, lng: c.area.lng, spanKm: c.area.spanKm, source: 'area' }; }
+
+        // Choose a search result. A business Google's API gives no location (it shows
+        // no address) gets the middle of its service area, which the API does give.
+        // Without one, a search made from a Maps link uses the link's point, unless
+        // the link is known to belong to a different business.
         function pick(c) {
           state.picked = c; state.point = null;
           var link = state.link;
-          if (typeof c.lat !== 'number' && link && link.point) {
-            var cid = core.cidOfUri(c.uri);
-            if (!link.cid || !cid || link.cid === cid) state.point = { lat: link.point.lat, lng: link.point.lng, spanKm: link.spanKm };
+          if (typeof c.lat !== 'number') {
+            if (core.usableArea(c.area)) state.point = areaPoint(c);
+            else if (!c.area && link && link.point) {
+              var cid = core.cidOfUri(c.uri);
+              if (!link.cid || !cid || link.cid === cid) state.point = { lat: link.point.lat, lng: link.point.lng, spanKm: link.spanKm, source: 'link' };
+            }
           }
           drawPick();
         }
 
-        // Shown for a business the API returned without a map point (it shows no
-        // address on Google): the point can be read from its full Maps link.
+        // Shown for a business the API returned without a location of its own.
         function pointBlock(p) {
-          var box = h('div', { class: 'field', id: 'biz-point' }, state.point
+          var wide = !!p.area && !core.usableArea(p.area);
+          var box = h('div', { class: 'field', id: 'biz-point' }, state.point || wide
             ? h('span', { class: 'field-label', text: t('biz.point.label') })
             : h('label', { class: 'field-label', for: 'biz-point-q', text: t('biz.point.label') }));
           if (state.point) {
             box.appendChild(h('div', { class: 'point-set', id: 'biz-point-set' },
-              h('span', null, t('biz.point.from'), ' ',
+              h('span', null, t(state.point.source === 'area' ? 'biz.point.fromArea' : 'biz.point.from'), ' ',
                 h('span', { class: 'num ltr', dir: 'ltr', text: state.point.lat.toFixed(5) + ', ' + state.point.lng.toFixed(5) })),
               h('button', { class: 'link-btn', type: 'button', id: 'biz-point-change', onclick: function () { state.point = null; drawPick(); } }, t('biz.point.change'))));
             box.appendChild(h('div', { class: 'field-hint', text: t(p.sab ? 'biz.point.sabHint' : 'biz.point.setHint') }));
+            return box;
+          }
+          // A service area the size of a country has no middle worth scanning around.
+          if (wide) {
+            box.appendChild(h('div', { class: 'field-hint', id: 'biz-point-wide', style: { 'margin-top': '0' },
+              text: t('biz.point.wide', { n: i18n.fmtNum(Math.round(p.area.spanKm)) }) }));
             return box;
           }
           var q = h('input', { class: 'input ltr', id: 'biz-point-q', type: 'text', dir: 'ltr', maxlength: '2000', placeholder: t('biz.point.ph') });
@@ -185,13 +201,19 @@
             if (!pt) { fail(t('biz.point.bad')); return; }
             var cid = core.cidOfUri(p.uri);
             if (link.cid && cid && link.cid !== cid) { fail(t('biz.point.other')); return; }
-            state.point = { lat: pt.lat, lng: pt.lng, spanKm: link.spanKm };
+            state.point = { lat: pt.lat, lng: pt.lng, spanKm: link.spanKm, source: 'link' };
             drawPick();
           }
           q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
           box.appendChild(h('div', { class: 'row' }, q, h('button', { class: 'btn', type: 'button', id: 'biz-point-go', onclick: apply }, t('biz.point.go'))));
           box.appendChild(err);
-          box.appendChild(h('div', { class: 'field-hint', text: t('biz.point.hint') }));
+          // The point was replaced by hand: the middle of the service area is one click back.
+          if (core.usableArea(p.area)) {
+            box.appendChild(h('div', { class: 'field-hint' }, h('button', { class: 'link-btn', type: 'button', id: 'biz-point-area',
+              onclick: function () { state.point = areaPoint(p); drawPick(); } }, t('biz.point.useArea'))));
+          } else {
+            box.appendChild(h('div', { class: 'field-hint', text: t('biz.point.hint') }));
+          }
           return box;
         }
 
@@ -304,11 +326,13 @@
         var saveBtn = h('button', { class: 'btn btn-primary', type: 'button', id: 'biz-save' }, t('biz.save'));
 
         function finish(record) {
-          // The cache of places holds what Google's API said, so a point read from a link stays out of it.
-          var own = record.pointSource !== 'link';
+          // The cache of places holds a place's own location, as Google's API gave it:
+          // a point read from a link, or the middle of a service area, stays out of it.
+          var own = !derived(record);
           var extra = record.placeId ? store.put('places', {
             id: record.placeId, name: record.name, address: record.address, fullAddress: record.address,
             lat: own ? record.lat : null, lng: own ? record.lng : null, uri: record.uri || '', type: record.type || '', sab: !!record.sab,
+            area: core.cleanArea(record.area),
             rating: null, reviews: null, lang: record.lang, fetchedAt: Date.now()
           }) : Promise.resolve();
           return extra.then(function () { return store.put('businesses', record); }).then(function () {
@@ -332,12 +356,17 @@
               }
               base.name = p.name; base.placeId = p.id; base.address = p.address || '';
               base.uri = p.uri || ''; base.type = p.type || ''; base.sab = !!p.sab;
-              // The business's point: Google's own when the API gave one, else the one read from its Maps link.
+              // The business's point: its own location when Google's API gave one, else the
+              // middle of its service area, or the point read from its Maps link.
               var own = typeof p.lat === 'number' && typeof p.lng === 'number';
               var pt = own ? p : state.point;
               base.lat = pt ? pt.lat : null; base.lng = pt ? pt.lng : null;
-              base.pointSource = own ? 'google' : (pt ? 'link' : '');
+              base.pointSource = own ? 'google' : (pt ? (pt.source || 'link') : '');
               base.spanKm = !own && pt && pt.spanKm ? pt.spanKm : null;
+              // A result of a search made now already says whether Google gives an area.
+              var fresh = typeof p.fetchedAt === 'number';
+              base.area = core.cleanArea(p.area);
+              base.areaChecked = fresh || own || !!(editing && editing.placeId === p.id && editing.areaChecked);
               base.lang = state.lang || 'he'; base.region = (state.region || 'IL').toUpperCase();
               base.demo = false;
               return finish(base);

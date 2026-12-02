@@ -13,6 +13,7 @@
   var LIST_DEPTH = 20; // competitor lists always use the first 20 results
 
   function kmPerDegLng(lat) { return 111.320 * Math.cos(lat * Math.PI / 180); }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
   function round6(n) { return Math.round(n * 1e6) / 1e6; }
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
@@ -530,6 +531,33 @@
     return '';
   }
 
+  // Google's API gives a business that shows no address no point on the map, but it
+  // does give a rectangle ("viewport": low = south-west corner, high = north-east):
+  // the bounds of the business's service area. Its middle is the point Google Maps
+  // itself shows for such a business. Returns the middle and the longer side in km.
+  function areaOfViewport(vp) {
+    var lo = vp && vp.low, hi = vp && vp.high;
+    if (!lo || !hi) return null;
+    var s = lo.latitude, w = lo.longitude, n = hi.latitude, e = hi.longitude;
+    if (!isNum(s) || !isNum(w) || !isNum(n) || !isNum(e)) return null;
+    if (n < s || s < -90 || n > 90 || Math.abs(w) > 180 || Math.abs(e) > 180) return null;
+    if (e < w) e += 360;                        // the rectangle crosses the 180° meridian
+    var lat = (s + n) / 2, lng = (w + e) / 2;
+    if (lng > 180) lng -= 360;
+    var spanKm = Math.max((n - s) * KM_PER_DEG_LAT, (e - w) * kmPerDegLng(lat));
+    if (!(spanKm > 0)) return null;
+    return { lat: round6(lat), lng: round6(lng), spanKm: Math.round(spanKm * 10) / 10 };
+  }
+  // A service area wider than this (a large country, a continent) has no middle worth
+  // scanning around: the middle of the United States' is in the Pacific Ocean.
+  var WIDE_AREA_KM = 500;
+  function usableArea(area) { return !!area && isNum(area.lat) && isNum(area.lng) && area.spanKm > 0 && area.spanKm <= WIDE_AREA_KM; }
+  // An area as kept with a business or a place, or null when it is not one.
+  function cleanArea(a) {
+    return a && typeof a === 'object' && isNum(a.lat) && isNum(a.lng) && isNum(a.spanKm) && Math.abs(a.lat) <= 90 && Math.abs(a.lng) <= 180 && a.spanKm > 0
+      ? { lat: a.lat, lng: a.lng, spanKm: a.spanKm } : null;
+  }
+
   // First-scan spacing for a business whose area is wide (a service area, usually):
   // the widest spacing on offer whose grid still fits inside the area. Returns null
   // when the ordinary default (1 km) already suits.
@@ -542,13 +570,13 @@
   }
 
   // ── Checking records that come from a backup file ───────────────────────────
-  function isNum(v) { return typeof v === 'number' && isFinite(v); }
   function isId(v) { return typeof v === 'string' && v.length > 0 && v.length <= 300; }
   function optNum(v) { return v === undefined || v === null || isNum(v); }
 
   function validBusiness(b) {
     if (!b || typeof b !== 'object' || !isId(b.id) || typeof b.name !== 'string') return false;
     if (!optNum(b.lat) || !optNum(b.lng)) return false;
+    if (b.area !== undefined && b.area !== null && !cleanArea(b.area)) return false;
     if (b.keywords !== undefined && !(Array.isArray(b.keywords) && b.keywords.every(function (k) { return typeof k === 'string'; }))) return false;
     if (b.centers !== undefined && !(Array.isArray(b.centers) && b.centers.every(function (c) {
       return c && isNum(c.lat) && isNum(c.lng) && typeof c.label === 'string';
@@ -580,7 +608,7 @@
     return {
       id: p.id, name: str(p.name, 300), address: str(p.address, 400), fullAddress: str(p.fullAddress, 400),
       lat: isNum(p.lat) ? p.lat : null, lng: isNum(p.lng) ? p.lng : null,
-      uri: /^https:\/\//.test(uri) ? uri : '', type: str(p.type, 120), sab: !!p.sab,
+      uri: /^https:\/\//.test(uri) ? uri : '', type: str(p.type, 120), sab: !!p.sab, area: cleanArea(p.area),
       rating: isNum(p.rating) ? p.rating : null, reviews: isNum(p.reviews) ? p.reviews : null,
       lang: str(p.lang, 12), demo: !!p.demo, fetchedAt: isNum(p.fetchedAt) ? p.fetchedAt : 0
     };
@@ -600,6 +628,7 @@
     extractPlaceId: extractPlaceId, extractLatLng: extractLatLng, extractPlaceName: extractPlaceName,
     extractCid: extractCid, cidOfUri: cidOfUri, parseMapsLink: parseMapsLink,
     marketForPoint: marketForPoint, suggestSpacingKm: suggestSpacingKm,
+    areaOfViewport: areaOfViewport, usableArea: usableArea, cleanArea: cleanArea, WIDE_AREA_KM: WIDE_AREA_KM,
     usageDay: usageDay, nextQuotaReset: nextQuotaReset, quotaScope: quotaScope,
     clamp: clamp, round6: round6
   };
