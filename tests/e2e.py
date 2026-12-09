@@ -1064,6 +1064,50 @@ def run(app_port, mock_port):
         check("update: no script errors", p5_problems == [], p5_problems[:5])
         ctx5.close()
 
+        # ── 8e. a scan is compared only with earlier scans of the same grid ─────
+        # An average rank around one town says nothing about the average around another.
+        ctx6 = browser.new_context(viewport={"width": 1440, "height": 860}, locale="he-IL")
+        ctx6.add_init_script(init)
+        p6 = ctx6.new_page()
+        p6_problems = []
+        p6.on("pageerror", lambda e: p6_problems.append("pageerror: " + str(e)))
+        p6.goto(base)
+        p6.wait_for_selector('html[data-ready="1"]')
+        p6.wait_for_timeout(400)
+        idle6 = "() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')"
+
+        def scan6(selector):
+            n = p6.evaluate("BRT.app.state.scans.length")
+            p6.click(selector)
+            p6.wait_for_function("(n) => BRT.app.state.scans.length > n", arg=n, timeout=10000)
+            p6.wait_for_function(idle6, timeout=60000)
+            p6.wait_for_timeout(350)
+
+        check("a term scanned four times over one grid has a four-point trend, and a change against the scan before",
+              p6.locator(".chart svg .dot").count() == 4 and p6.locator(".hero-change").count() == 1)
+        p6.click("#new-scan")
+        p6.wait_for_selector("#draft-form")
+        p6.click("#draft-form .chip-btn >> text=מנעולן")
+        p6.fill("#scan-center-q", "באר שבע")
+        p6.click("#scan-center-go")
+        p6.wait_for_function("() => BRT.app.state.draft && BRT.app.state.draft.center && Math.abs(BRT.app.state.draft.center.lat - 31.2457442) < 1e-6")
+        scan6("#start-scan")
+        moved = p6.evaluate("() => { const S = BRT.app.state; const s = S.scans.find(x => x.id === S.scanId); return [s.keyword, s.center.lat, s.status]; }")
+        check("the same term around another town is not set against the earlier scans",
+              moved[0] == "מנעולן" and abs(moved[1] - 31.2457442) < 1e-6 and moved[2] == "done"
+              and p6.locator(".chart svg .dot").count() == 0 and p6.locator(".hero-change").count() == 0
+              and "אותו מרכז" in p6.inner_text("#panel"), moved)
+        scan6("#rescan")
+        check("scanned again over the same grid, it gets a trend and a change of its own",
+              p6.locator(".chart svg .dot").count() == 2 and p6.locator(".hero-change").count() == 1)
+        # a different grid size around the first centre is a different grid too
+        first_id = p6.evaluate("() => BRT.app.state.scans.filter(s => s.keyword === 'מנעולן' && Math.abs(s.center.lat - 32.0853) < 1e-6).sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)[0].id")
+        p6.select_option("#scan-select", first_id)
+        p6.wait_for_timeout(500)
+        check("the earlier scans keep their own trend", p6.locator(".chart svg .dot").count() == 4)
+        check("same-grid comparison: no script errors", p6_problems == [], p6_problems[:5])
+        ctx6.close()
+
         # ── 9. English ─────────────────────────────────────────────────────────
         page.click("#nav-map")
         page.click("#lang-toggle")
