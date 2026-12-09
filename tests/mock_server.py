@@ -44,6 +44,7 @@ CENTRE = (32.0853, 34.7818)  # Tel Aviv
 TARGET_ID = "ChIJtarget0000000000000000A"
 AREA_ID = "ChIJarea00000000000000000C"
 WIDE_ID = "ChIJwide00000000000000000D"
+BOX_ID = "ChIJbox000000000000000000E"
 STATS = {"ids": 0, "pro": 0, "ent": 0, "details": 0, "tiles": 0, "geo": 0, "flaky": 0}
 LOCK = threading.Lock()
 FLAKY_SEEN = set()
@@ -51,8 +52,8 @@ FLAKY_SEEN = set()
 # DAILY_ALLOWANCE, then get Google's own refusal until the "day" is reset.
 DAILY_ALLOWANCE = 5
 DAILY = {"used": 0, "queries": set()}
-# How long a Place Details answer is held back, to stand for a slow connection.
-SLOW = {"details_ms": 0}
+# How long a Place Details answer, or a place-search answer, is held back, to stand for a slow connection.
+SLOW = {"details_ms": 0, "geo_ms": 0}
 DAILY_REFUSAL = ("Quota exceeded for quota metric 'SearchTextRequest' and limit 'SearchTextRequest per day' "
                  "of service 'places.googleapis.com' for consumer 'project_number:123'.")
 
@@ -81,16 +82,20 @@ def build_world():
             "strength": 0.25 + next(rnd) * 0.7, "sab": False,
             "rating": round(3.5 + next(rnd) * 1.5, 1), "reviews": int(5 + next(rnd) * 400),
         })
-    # Two more service-area businesses, as the real API describes them: no location,
-    # but a "viewport" that is the bounds of the service area. One serves a region
-    # (the figures are a real answer), one a whole country. They sit far away and
-    # weak, so they never enter the result lists the other checks count on.
+    # Three more service-area businesses, as the real API describes them: no location,
+    # but a "viewport" that is the bounds of the service area. One serves a region,
+    # one a whole large country, one a whole small country (the figures of the first
+    # and the last are real answers). They sit far away and weak, so they never enter
+    # the result lists the other checks count on.
     places.append({"id": AREA_ID, "name": "Area Test Plumber", "lat": -40.0, "lng": 100.0,
                    "strength": 0.01, "sab": True, "rating": 4.6, "reviews": 41,
                    "area": (31.2118, 34.73789, 32.84268, 35.26529)})
     places.append({"id": WIDE_ID, "name": "Nationwide Test Movers", "lat": -41.0, "lng": 101.0,
                    "strength": 0.01, "sab": True, "rating": 4.1, "reviews": 12,
                    "area": (15.776013899999999, -173.2992296, 72.7087158, -66.3193754)})
+    places.append({"id": BOX_ID, "name": "Countrywide Test Boxes", "lat": -42.0, "lng": 102.0,
+                   "strength": 0.01, "sab": True, "rating": 4.6, "reviews": 60,
+                   "area": (29.479700019648316, 34.267343649185555, 33.33280498995154, 35.89624396980589)})
     return places
 
 
@@ -237,13 +242,18 @@ class Handler(BaseHTTPRequestHandler):
                 DAILY["used"] = 0
             return self.send_json(200, {"ok": True, "allowance": DAILY_ALLOWANCE})
         if path == "/__slow":
-            # hold Place Details answers back, e.g. POST /__slow?ms=800
+            # hold answers back: Place Details with POST /__slow?ms=800, the place search with POST /__slow?geo=800
+            q = parse_qs(urlparse(self.path).query)
             with LOCK:
-                SLOW["details_ms"] = int(parse_qs(urlparse(self.path).query).get("ms", ["0"])[0])
-            return self.send_json(200, {"ok": True, "details_ms": SLOW["details_ms"]})
+                if "ms" in q:
+                    SLOW["details_ms"] = int(q["ms"][0])
+                if "geo" in q:
+                    SLOW["geo_ms"] = int(q["geo"][0])
+            return self.send_json(200, dict(SLOW, ok=True))
         if path == "/__reset":
             with LOCK:
                 SLOW["details_ms"] = 0
+                SLOW["geo_ms"] = 0
                 for k in STATS:
                     STATS[k] = 0
                 DAILY["used"] = 0
@@ -366,6 +376,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/geo/search":
             with LOCK:
                 STATS["geo"] += 1
+                wait = SLOW["geo_ms"]
+            if wait:
+                time.sleep(wait / 1000.0)
             q = (parse_qs(url.query).get("q") or [""])[0]
             known = {
                 "באר שבע": [("באר שבע, נפת באר שבע, מחוז הדרום, ישראל", 31.2457442, 34.7925181)],
@@ -373,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                 "חיפה": [("חיפה, נפת חיפה, מחוז חיפה, ישראל", 32.8191218, 34.9983856),
                          ("מפרץ חיפה, ישראל", 32.85, 35.03)],
                 "תל אביב": [("תל אביב-יפו, מחוז תל אביב, ישראל", 32.0852997, 34.7818064)],
+                "בית עוזיאל": [("בית עוזיאל, מועצה אזורית גזר, נפת רמלה, מחוז המרכז, ישראל", 31.869397, 34.90517)],
             }
             rows = known.get(q.strip().lower(), [])
             return self.send_json(200, [{"display_name": n, "lat": str(a), "lon": str(b)} for (n, a, b) in rows])

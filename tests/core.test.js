@@ -216,6 +216,18 @@ test('a service area: its middle, its size, and when it is too wide to have a us
   const country = core.areaOfViewport({ low: { latitude: 15.776, longitude: -173.2992 }, high: { latitude: 72.7087, longitude: -66.3194 } });
   assert.ok(country.spanKm > 5000);
   assert.equal(core.usableArea(country), false);
+  // A whole small country is too wide as well. A real answer: a business that serves all of
+  // Israel. The middle of the rectangle (the point Google Maps shows for it) is in the
+  // hills south of Hebron, nowhere near the business.
+  const israel = core.areaOfViewport({ low: { latitude: 29.479700019648316, longitude: 34.267343649185555 },
+    high: { latitude: 33.33280498995154, longitude: 35.89624396980589 } });
+  assert.deepEqual([israel.lat, israel.lng], [31.406253, 35.081794]);
+  assert.ok(israel.spanKm > 420 && israel.spanKm < 432, String(israel.spanKm));
+  assert.equal(core.usableArea(israel), false);
+  // A metropolitan area stays usable (Denver's, another real answer).
+  assert.equal(core.usableArea({ lat: 39.888478, lng: -104.895262, spanKm: 127.6 }), true);
+  assert.equal(core.usableArea({ lat: 40, lng: -100, spanKm: core.WIDE_AREA_KM }), true);
+  assert.equal(core.usableArea({ lat: 40, lng: -100, spanKm: core.WIDE_AREA_KM + 1 }), false);
   // Across the 180° meridian the middle is on the far side, not at 0°.
   const pacific = core.areaOfViewport({ low: { latitude: -20, longitude: 170 }, high: { latitude: -10, longitude: -170 } });
   assert.equal(Math.abs(pacific.lng), 180);
@@ -300,4 +312,31 @@ test('backup records are validated before they are stored', () => {
   assert.equal('extra' in place, false);
   assert.equal(core.cleanPlace({ id: 'p', uri: 'https://maps.google.com/?cid=1' }).uri, 'https://maps.google.com/?cid=1');
   assert.equal(core.cleanPlace({ name: 'no id' }), null);
+});
+
+test('the published version is read out of the version file as text', () => {
+  assert.equal(core.parseVersion("(function () { var BRT = window.BRT = window.BRT || {}; BRT.VERSION = '8d7b2145b9'; })();"), '8d7b2145b9');
+  assert.equal(core.parseVersion("/* a comment */\nBRT.VERSION='2026.12.09-b';\n"), '2026.12.09-b');
+  // anything else is no version: an error page, an empty answer, markup
+  ['', null, undefined, '<!doctype html><title>404</title>', "BRT.VERSION = '';", "BRT.VERSION = '<script>';",
+    "BRT.VERSION = '" + 'x'.repeat(41) + "';", 'BRT.VERSION = 5;'].forEach((v) => assert.equal(core.parseVersion(v), ''));
+});
+
+test('coordinates pasted the way Google Maps shows them (degrees, minutes, seconds)', () => {
+  // what Maps shows for 31.7011549, 34.971243; a place search would answer with the nearest address instead
+  assert.deepEqual(core.extractLatLng('31°42\'04.2"N 34°58\'16.5"E'), { lat: 31.7011667, lng: 34.97125 });
+  assert.deepEqual(core.extractLatLng('31°42′04.2″N 34°58′16.5″E'), { lat: 31.7011667, lng: 34.97125 });      // typographic marks
+  assert.deepEqual(core.extractLatLng(' 31° 42\' 4.2" N , 34° 58\' 16.5" E '), { lat: 31.7011667, lng: 34.97125 });
+  assert.deepEqual(core.extractLatLng('39°55\'37.2"N 105°08\'38.4"W'), { lat: 39.927, lng: -105.144 });      // west is negative
+  assert.deepEqual(core.extractLatLng('33°52\'07.7"S 151°12\'33.5"E'), { lat: -33.8688056, lng: 151.2093056 });
+  assert.deepEqual(core.extractLatLng('34°58\'16.5"E 31°42\'04.2"N'), { lat: 31.7011667, lng: 34.97125 });   // either order
+  assert.deepEqual(core.extractLatLng('N 31°42\'04.2" E 34°58\'16.5"'), { lat: 31.7011667, lng: 34.97125 }); // letter in front
+  assert.deepEqual(core.extractLatLng('31°42.07\'N 34°58.275\'E'), { lat: 31.7011667, lng: 34.97125 });      // decimal minutes
+  assert.deepEqual(core.extractLatLng('31.7011°N 34.9712°E'), { lat: 31.7011, lng: 34.9712 });
+  // not two coordinates and nothing else: left for the place search
+  ['31°42\'04.2"N', '31°42\'04.2"N 34°58\'16.5"N', '31°42\'04.2" 34°58\'16.5"', '31°61\'04.2"N 34°58\'16.5"E',
+    '91°00\'00"N 34°58\'16.5"E', 'רחוב 31°42\'04.2"N 34°58\'16.5"E', '25° בצל', '31°42\'04.2"N 34°58\'16.5"E ועוד'].forEach((v) =>
+    assert.equal(core.extractLatLng(v), null, v));
+  // plain decimals still work as before
+  assert.deepEqual(core.extractLatLng('31.7011549, 34.971243'), { lat: 31.7011549, lng: 34.971243 });
 });
