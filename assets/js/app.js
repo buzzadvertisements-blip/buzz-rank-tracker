@@ -456,11 +456,13 @@
       h('button', { class: 'btn btn-sm', type: 'button', id: 'resume-scan', onclick: function () { resumeScan(sc); } }, ui.icon('play'), t('run.resume')));
   }
 
+  // The scan to compare with: the last earlier one of the same search term over the same
+  // grid. A scan around another centre, or with another size or spacing, is not comparable.
   function previousScan(sc) {
     var key = core.normKeyword(sc.keyword), me = when(sc);
     return S.scans.filter(function (s) {
       return s.businessId === sc.businessId && s.id !== sc.id && s.status === 'done' &&
-        core.normKeyword(s.keyword) === key && when(s) < me && s.summary && s.summary.avg !== null;
+        core.normKeyword(s.keyword) === key && core.sameGrid(s, sc) && when(s) < me && s.summary && s.summary.avg !== null;
     }).sort(function (a, b) { return when(b) - when(a); })[0] || null;
   }
 
@@ -521,7 +523,7 @@
   function trendBlock(b, sc) {
     var key = core.normKeyword(sc.keyword);
     var hist = S.scans.filter(function (s) {
-      return s.businessId === b.id && core.normKeyword(s.keyword) === key && s.summary && s.summary.avg !== null &&
+      return s.businessId === b.id && core.normKeyword(s.keyword) === key && core.sameGrid(s, sc) && s.summary && s.summary.avg !== null &&
         (s.status === 'done' || s.id === sc.id);
     }).sort(function (a, c) { return when(a) - when(c); });
     var block = h('div', { class: 'block' }, h('div', { class: 'block-title', text: t('res.trend') }));
