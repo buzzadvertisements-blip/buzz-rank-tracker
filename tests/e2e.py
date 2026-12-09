@@ -19,6 +19,8 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
+import mock_server  # the stand-in for the outside services: its test businesses and their ids
+
 TARGET_CID = 13868619799487371660  # the tracked business's numeric id in the mock (tests/mock_server.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -136,6 +138,11 @@ def run(app_port, mock_port):
         page.wait_for_selector('html[data-ready="1"]')
         page.wait_for_timeout(500)
         check("first run seeds one demo business", state("S.businesses.length") == 1 and state("S.businesses[0].demo") is True)
+        stamp = re.search(r"BRT\.VERSION = '([^']+)'", open(os.path.join(ROOT, "assets", "js", "version.js"), encoding="utf-8").read()).group(1)
+        check("the page and its scripts carry the same version stamp, and nothing newer is published",
+              page.evaluate("BRT.update.enabled") and page.evaluate("BRT.update.running") == stamp
+              and page.get_attribute('meta[name="brt-version"]', "content") == stamp
+              and page.evaluate("BRT.update.check(true)") is False and page.is_hidden("#update-bar"))
         check("demo banner is shown", page.is_visible("#banner") and "הדגמה" in page.inner_text("#banner"))
         check("page is right-to-left Hebrew", page.evaluate("document.documentElement.dir") == "rtl")
         check("map shows 49 rank discs", page.locator(".disc-holder").count() == 49)
@@ -200,7 +207,7 @@ def run(app_port, mock_port):
         page.click("#biz-cands .cand")
         page.wait_for_selector("#biz-picked")
         check("service-area note is shown", "אזור" in page.inner_text(".modal"))
-        check("a business Google gives no map point for offers to read it from its Maps link", page.is_visible("#biz-point-q"))
+        check("a business Google gives no map point for can be given its place", page.is_visible("#biz-point-q"))
         page.fill("#biz-kw", "מנעולן")
         page.keyboard.press("Enter")
         page.click("#biz-save")
@@ -229,6 +236,12 @@ def run(app_port, mock_port):
         check("clicking the map chooses the centre",
               state("S.draft.center !== null && !S.draft.center.isBiz") and page.locator(".draft-dot").count() == 49
               and not page.is_visible("#center-needed") and not page.is_visible("#draft-error"))
+        geo_before = get_json(mock + "/__stats")["geo"]
+        page.fill("#scan-center-q", "32°05'07.1\"N 34°46'54.5\"E")
+        page.click("#scan-center-go")
+        check("coordinates pasted the way Google Maps shows them are used as they are, with no place search",
+              abs(state("S.draft.center.lat") - 32.0853056) < 1e-6 and abs(state("S.draft.center.lng") - 34.7818056) < 1e-6
+              and get_json(mock + "/__stats")["geo"] == geo_before, state("S.draft.center"))
         page.fill("#scan-center-q", "32.0853, 34.7818")
         page.click("#scan-center-go")
         check("typed coordinates move the centre", abs(state("S.draft.center.lat") - 32.0853) < 1e-6 and abs(state("S.draft.center.lng") - 34.7818) < 1e-6)
@@ -354,6 +367,10 @@ def run(app_port, mock_port):
         # The business shows no address, so its point is named for what it is.
         check("the point from the link is now offered as a grid centre",
               page.inner_text("#center-biz") == "אמצע אזור השירות")
+        # the last scan was around Haifa; a point given since then is where the next one opens
+        check("a new scan opens around a point given after the last scan",
+              state("S.draft.center.isBiz") is True and abs(state("S.draft.center.lat") - 32.0853) < 1e-6
+              and page.get_attribute("#center-biz", "aria-pressed") == "true", state("S.draft.center"))
         page.click("#draft-form .form-title button")
         # a scan made elsewhere and saved without a centre name is not relabelled "business location"
         haifa_label = state("S.scans.find(s => s.id === S.scanId).center.label")
@@ -730,6 +747,7 @@ def run(app_port, mock_port):
         check("the point is saved as the middle of the service area",
               abs(ab["lat"] - 32.02724) < 1e-6 and abs(ab["lng"] - 35.00159) < 1e-6 and ab["pointSource"] == "area"
               and ab["areaChecked"] is True and 175 < ab["spanKm"] < 185 and 175 < ab["area"]["spanKm"] < 185, ab)
+        check("the line under the business's name says where the app takes it to be", "אמצע אזור השירות" in p4.inner_text("#topbar-sub"))
         d4 = p4.evaluate("() => BRT.app.state.draft")
         check("the first scan opens around it, with a spacing sized to the area",
               d4["center"] is not None and d4["center"]["isBiz"] and abs(d4["center"]["lat"] - 32.02724) < 1e-6 and d4["spacingKm"] == 20
@@ -748,19 +766,127 @@ def run(app_port, mock_port):
               "מרכז הרשת: \u2068אמצע אזור השירות" in p4.inner_text("#panel") and p4.evaluate("BRT.app.state.scans.find(s => !s.demo).status") == "done")
 
         add4("Nationwide Test")
-        check("a service area the size of a country gets no point, and the dialog says why",
+        check("a service area the size of a country gets no point, and the dialog says why and asks for the real place",
               "רחב מאוד" in p4.inner_text("#biz-point-wide") and "8,5" in p4.inner_text("#biz-point-wide")
-              and p4.locator("#biz-point-q").count() == 0 and p4.locator("#biz-point-set").count() == 0, p4.inner_text("#biz-point"))
+              and p4.is_visible("#biz-point-q") and p4.locator("#biz-point-set").count() == 0, p4.inner_text("#biz-point"))
         p4.screenshot(path=os.path.join(OUT, "11g-area-too-wide.png"))
         p4.click("#biz-save")
         p4.wait_for_selector("#center-needed")
         wb = biz4("Nationwide Test Movers")
         check("it is saved without a point, with the area Google gave",
               wb["lat"] is None and wb["pointSource"] == "" and wb["areaChecked"] is True and wb["area"]["spanKm"] > 5000, wb)
-        check("its new-scan form asks for a city, and explains",
-              "רחב מאוד" in p4.inner_text("#center-needed") and p4.locator("#set-biz-point").count() == 0
+        check("its new-scan form asks for a city, explains, and offers to give the business a lasting point",
+              "רחב מאוד" in p4.inner_text("#center-needed") and p4.is_visible("#set-biz-point")
               and p4.evaluate("BRT.app.state.draft.center") is None)
+        check("the line under its name says it has no point, and offers to set one",
+              "אין מיקום קבוע" in p4.inner_text("#topbar-sub") and p4.is_visible("#top-set-point"))
+        # a centre chosen there can be kept as the business's own point, in one click
+        p4.fill("#scan-center-q", "באר שבע")
+        p4.click("#scan-center-go")
+        p4.wait_for_selector("#keep-biz-point")
+        check("a centre chosen for a business with no point can be kept as its point",
+              p4.locator("#center-needed").count() == 0 and "אין מיקום קבוע" in p4.inner_text("#keep-point"))
+        p4.click("#keep-biz-point")
+        p4.wait_for_function("() => typeof BRT.app.state.businesses.find(b => b.name === 'Nationwide Test Movers').lat === 'number'")
+        p4.wait_for_selector("#center-biz")
+        wb1 = biz4("Nationwide Test Movers")
+        check("keeping it saves the point with the business, named for the place",
+              abs(wb1["lat"] - 31.2457442) < 1e-6 and wb1["pointSource"] == "manual" and "באר שבע" in wb1["pointLabel"]
+              and p4.evaluate("BRT.app.state.draft.center.isBiz") is True and p4.inner_text("#center-biz") == "מיקום העסק"
+              and p4.get_attribute("#center-biz", "aria-pressed") == "true"
+              and p4.locator("#keep-biz-point").count() == 0 and p4.locator("#sab-hint").count() == 0
+              and "המיקום שנקבע לעסק: באר שבע" in p4.inner_text("#topbar-sub") and p4.locator("#top-set-point").count() == 0, wb1)
         p4.click("#draft-form .form-title button")
+
+        # A whole small country is too wide as well: Israel's service area is 426 km long and
+        # its middle is in the hills south of Hebron. Google publishes no point for such a
+        # business, so the person gives its address or town once.
+        add4("Countrywide Test")
+        check("a country-wide area in a small country has no middle worth using either",
+              "426" in p4.inner_text("#biz-point-wide") and p4.locator("#biz-point-set").count() == 0 and p4.is_visible("#biz-point-q"),
+              p4.inner_text("#biz-point"))
+        box_cid = mock_server.cid_of(mock_server.BY_ID[mock_server.BOX_ID])
+        middle_link = ("https://www.google.com/maps/place/Countrywide+Test+Boxes/@31.4062525,35.0817938,7z/data=!3m1!4b1!4m6!3m5"
+                       "!1s0x1502b53b28a271ab:0x%x!8m2!3d31.4062525!4d35.0817938!16s%%2Fg%%2F11abcdefgh?hl=en&entry=ttu" % box_cid)
+        p4.fill("#biz-point-q", middle_link)
+        p4.click("#biz-point-go")
+        check("the point in its Maps link is the middle of that area, and is not taken for the business",
+              "אמצע אזור השירות" in p4.inner_text("#biz-point-error") and p4.locator("#biz-point-set").count() == 0)
+        p4.fill("#biz-point-q", "מקום שלא קיים")
+        p4.click("#biz-point-go")
+        p4.wait_for_function("() => { const e = document.querySelector('#biz-point-error'); return e && !e.hidden && e.textContent.includes('לא מצאתי את המקום'); }")
+        check("a place that is not found says so", p4.locator("#biz-point-set").count() == 0 and p4.is_enabled("#biz-point-go"))
+        p4.fill("#biz-point-q", "חיפה")
+        p4.click("#biz-point-go")
+        p4.wait_for_selector("#biz-point-results button")
+        check("an ambiguous place name offers a choice", p4.locator("#biz-point-results button").count() == 2 and p4.is_hidden("#biz-point-error"))
+        p4.fill("#biz-point-q", "בית עוזיאל")
+        p4.keyboard.press("Enter")
+        p4.wait_for_selector("#biz-point-set")
+        set_text = p4.inner_text("#biz-point-set")
+        check("the business's town, typed by name, becomes its point",
+              "המיקום שנקבע לעסק" in set_text and "בית עוזיאל" in set_text and "31.86940, 34.90517" in set_text, set_text)
+        p4.screenshot(path=os.path.join(OUT, "11h-point-from-town.png"))
+        p4.fill("#biz-kw", "ארגזים")
+        p4.keyboard.press("Enter")
+        p4.click("#biz-save")
+        p4.wait_for_selector("#draft-form")
+        cb = biz4("Countrywide Test Boxes")
+        check("it is saved as a place given by hand, with its name and the area Google gave",
+              abs(cb["lat"] - 31.869397) < 1e-6 and abs(cb["lng"] - 34.90517) < 1e-6 and cb["pointSource"] == "manual"
+              and "בית עוזיאל" in cb["pointLabel"] and cb["spanKm"] is None and 420 < cb["area"]["spanKm"] < 435 and cb["areaChecked"] is True, cb)
+        check("the place cache does not take that point for Google's own",
+              p4.evaluate("(id) => BRT.store.getPlaces([id]).then(m => m[id] && m[id].lat)", mock_server.BOX_ID) is None)
+        d6 = p4.evaluate("() => BRT.app.state.draft")
+        check("the first scan opens around it, named as the business's location",
+              d6["center"] is not None and d6["center"]["isBiz"] and abs(d6["center"]["lat"] - 31.869397) < 1e-6 and d6["spacingKm"] == 1
+              and p4.inner_text("#center-biz") == "מיקום העסק" and p4.locator("#sab-hint").count() == 0
+              and p4.locator("#keep-biz-point").count() == 0 and p4.locator("#center-needed").count() == 0
+              and p4.locator(".draft-dot").count() == 49, d6)
+        p4.click("#draft-form .form-title button")
+        p4.click("#edit-biz")
+        p4.wait_for_selector("#biz-point-set")
+        check("opening the business again shows the place it was given", "בית עוזיאל" in p4.inner_text("#biz-point-set"))
+        p4.click("#biz-point-change")
+        p4.fill("#biz-point-q", "31.9, 34.9")
+        p4.click("#biz-point-go")
+        p4.wait_for_selector("#biz-point-set")
+        check("coordinates typed by hand are taken as they are",
+              "31.90000, 34.90000" in p4.inner_text("#biz-point-set") and "בית עוזיאל" not in p4.inner_text("#biz-point-set")
+              and "המיקום שנקבע לעסק" in p4.inner_text("#biz-point-set"))
+        p4.keyboard.press("Escape")
+        p4.wait_for_function("() => !document.querySelector('#biz-save')")
+        check("closing without saving keeps the saved point", abs(biz4("Countrywide Test Boxes")["lat"] - 31.869397) < 1e-6)
+        # a place typed and saved straight away, without pressing the field's own button
+        p4.click("#edit-biz")
+        p4.wait_for_selector("#biz-point-set")
+        p4.click("#biz-point-change")
+        p4.fill("#biz-point-q", "חיפה")
+        p4.click("#biz-save")
+        p4.wait_for_selector("#biz-point-results button")
+        check("saving with an ambiguous place typed asks which one, and does not save yet",
+              p4.is_visible("#biz-save") and p4.locator("#biz-point-results button").count() == 2
+              and abs(biz4("Countrywide Test Boxes")["lat"] - 31.869397) < 1e-6)
+        p4.fill("#biz-point-q", "באר שבע")
+        p4.click("#biz-save")
+        p4.wait_for_function("() => !document.querySelector('#biz-save')")
+        p4.wait_for_function("() => Math.abs(BRT.app.state.businesses.find(b => b.name === 'Countrywide Test Boxes').lat - 31.2457442) < 1e-6")
+        cb2 = biz4("Countrywide Test Boxes")
+        check("saving with a place typed looks it up and saves it as the business's point",
+              cb2["pointSource"] == "manual" and "באר שבע" in cb2["pointLabel"] and cb2["pointAt"] > cb["pointAt"], cb2)
+        # the dialog is closed while the place search is still out: nothing is saved behind its back
+        post(mock + "/__slow?geo=900")
+        p4.click("#edit-biz")
+        p4.wait_for_selector("#biz-point-set")
+        p4.click("#biz-point-change")
+        p4.fill("#biz-point-q", "בית עוזיאל")
+        p4.click("#biz-save")
+        p4.keyboard.press("Escape")
+        p4.wait_for_function("() => !document.querySelector('#biz-save')")
+        p4.wait_for_timeout(1500)
+        post(mock + "/__slow?geo=0")
+        check("a dialog closed while the place search is out saves nothing",
+              abs(biz4("Countrywide Test Boxes")["lat"] - 31.2457442) < 1e-6 and p4.locator(".modal").count() == 0)
 
         # businesses saved before the app asked Google for service areas: looked up once, when opened
         p4.evaluate("""() => BRT.store.getAll('businesses').then(all => Promise.all(all.filter(b => !b.demo).map(b => {
@@ -809,6 +935,134 @@ def run(app_port, mock_port):
         post(mock + "/__slow?ms=0")
         check("service-area flow: no script errors", p4_problems == [], p4_problems[:5])
         ctx4.close()
+
+        # ── 8d. an open tab catches up with a newer published version ──────────
+        # A tab left open keeps running the files it loaded. The "server" below hands out
+        # whichever version the test says, for the page, for its scripts, and for the
+        # small request with which the app asks what is published.
+        ctx5 = browser.new_context(viewport={"width": 1440, "height": 860}, locale="he-IL")
+        ctx5.add_init_script(init + "\n window.__BRT_UPDATE_MS__ = 400;")
+        # the page is handed out by the test itself, which the browser takes for a page from
+        # outside: let it reach the stand-in services on this machine all the same
+        ctx5.grant_permissions(["local-network-access"], origin=base.rstrip("/"))
+        p5 = ctx5.new_page()
+        p5_problems = []
+        p5.on("console", lambda m: p5_problems.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text else None)
+        p5.on("pageerror", lambda e: p5_problems.append("pageerror: " + str(e)))
+        loads = {"n": 0}   # how many times the page was opened or reloaded
+        p5.on("framenavigated", lambda frame: loads.__setitem__("n", loads["n"] + 1) if frame == p5.main_frame else None)
+        served = {"page": stamp, "script": stamp, "asked": stamp, "page_once": None}
+
+        def hand_out(route, kind):
+            if kind == "script" and "t=" in route.request.url.split("?", 1)[-1]:
+                kind = "asked"                      # the app asking what is published
+            version = served[kind]
+            if kind == "page" and served["page_once"]:
+                version, served["page_once"] = served["page_once"], None
+            try:
+                resp = route.fetch()
+                route.fulfill(response=resp, body=resp.text().replace(stamp, version))
+            except Exception:
+                # the page moved on (a reload) while this request was in flight: nobody is waiting for it
+                try:
+                    route.abort()
+                except Exception:
+                    pass
+        p5.route(re.compile(r"/assets/js/version\.js"), lambda route: hand_out(route, "script"))
+        p5.route(base, lambda route: hand_out(route, "page"))
+
+        def publish(version):
+            served.update(page=version, script=version, asked=version)
+
+        def running5():
+            return p5.evaluate("BRT.update.running")
+
+        def come_back():
+            p5.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+        def ready5():
+            p5.wait_for_selector('html[data-ready="1"]')
+            p5.wait_for_timeout(300)
+
+        p5.goto(base)
+        ready5()
+        check("update: an up-to-date tab is left alone", running5() == stamp and p5.is_hidden("#update-bar") and loads["n"] == 1)
+
+        # a newer version is published while the tab is being used
+        publish("newversion1")
+        p5.click("#tab-competitors")
+        p5.wait_for_selector("#update-bar:not([hidden])", timeout=8000)
+        p5.wait_for_timeout(900)
+        check("update: found while the tab is in use, a newer version is offered and not forced",
+              loads["n"] == 1 and running5() == stamp and "גרסה חדשה" in p5.inner_text("#update-bar") and p5.is_visible("#update-now"))
+        p5.screenshot(path=os.path.join(OUT, "11i-update-bar.png"))
+        with p5.expect_navigation():
+            come_back()
+        ready5()
+        check("update: coming back to the tab reloads it onto the new version, on the same screen",
+              running5() == "newversion1" and loads["n"] == 2 and p5.is_hidden("#update-bar")
+              and p5.evaluate("BRT.app.state.tab") == "competitors" and p5.locator("#comp-table tbody tr").count() >= 10)
+
+        # nothing half-done is reloaded away
+        publish("newversion2")
+        p5.click("#new-scan")
+        p5.wait_for_selector("#draft-form")
+        p5.fill("#scan-kw", "מילה שהוקלדה")
+        p5.wait_for_selector("#update-bar:not([hidden])", timeout=8000)   # the newer version is known by now
+        come_back()                                                       # and coming back would reload, were the form not open
+        p5.wait_for_timeout(900)
+        check("update: a half-filled form is never reloaded away",
+              loads["n"] == 2 and running5() == "newversion1" and p5.input_value("#scan-kw") == "מילה שהוקלדה")
+        p5.click("#draft-form .form-title button")
+        p5.click("#add-biz")
+        p5.wait_for_selector(".modal")
+        come_back()
+        p5.wait_for_timeout(900)
+        check("update: an open dialog is not reloaded away either", loads["n"] == 2 and p5.is_visible(".modal"))
+        p5.keyboard.press("Escape")
+        p5.wait_for_function("() => !document.querySelector('.modal')")
+        p5.click("#tab-summary")
+        p5.click("#rescan")
+        p5.wait_for_function("() => BRT.scanner.isBusy()")
+        come_back()
+        p5.click("#update-now")
+        busy_said = "סריקה רצה" in p5.inner_text("#toast")
+        p5.wait_for_function("() => !BRT.scanner.isBusy() && !BRT.app.state.scans.some(s => s.status === 'queued' || s.status === 'running')", timeout=30000)
+        p5.wait_for_timeout(900)
+        check("update: a running scan is not interrupted, even by the reload button",
+              busy_said and loads["n"] == 2 and running5() == "newversion1" and p5.evaluate("BRT.app.state.scans.every(s => s.status === 'done')"))
+        with p5.expect_navigation():
+            p5.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); }")
+        ready5()
+        check("update: once nothing is running, leaving the tab is enough for it to reload",
+              running5() == "newversion2" and loads["n"] == 3 and p5.is_hidden("#update-bar") and p5.evaluate("BRT.app.state.scans.length") == 6)
+
+        # the host says a newer version is out but still hands out the old files
+        served["asked"] = "newversion3"
+        p5.wait_for_selector("#update-bar:not([hidden])", timeout=8000)
+        with p5.expect_navigation():
+            come_back()
+        ready5()
+        p5.wait_for_selector("#update-bar:not([hidden])", timeout=8000)
+        come_back()
+        p5.wait_for_timeout(1500)
+        check("update: a reload that does not bring the new version is not repeated in a loop",
+              loads["n"] == 4 and running5() == "newversion2" and p5.is_visible("#update-bar"))
+        publish("newversion3")
+        with p5.expect_navigation():
+            p5.click("#update-now")
+        ready5()
+        check("update: the bar's button reloads at once", running5() == "newversion3" and loads["n"] == 5 and p5.is_hidden("#update-bar"))
+
+        # the browser kept an old copy of the page itself, with newer scripts
+        served["page_once"] = "stalepage00"
+        p5.goto(base)
+        p5.wait_for_function("() => document.querySelector('meta[name=\"brt-version\"]').content === 'newversion3' && document.documentElement.getAttribute('data-ready') === '1'", timeout=10000)
+        p5.wait_for_timeout(900)
+        check("update: a page and scripts from different versions sort themselves out with one reload",
+              loads["n"] == 7 and running5() == "newversion3" and p5.is_hidden("#update-bar"))
+        check("update: no script errors", p5_problems == [], p5_problems[:5])
+        ctx5.close()
 
         # ── 9. English ─────────────────────────────────────────────────────────
         page.click("#nav-map")

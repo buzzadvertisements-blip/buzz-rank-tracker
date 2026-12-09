@@ -7,10 +7,11 @@
 <meta name="description" content="מעקב דירוג במפות גוגל: סריקת רשת סביב העסק, מפת דירוגים, מתחרים ומגמה לאורך זמן.">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com http://127.0.0.1:* http://localhost:*; connect-src https://places.googleapis.com https://nominatim.openstreetmap.org http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'">
+<meta name="brt-version" content="d58397674b">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com http://127.0.0.1:* http://localhost:*; connect-src 'self' https://places.googleapis.com https://nominatim.openstreetmap.org http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M20 2.5 35.2 11.25v17.5L20 37.5 4.8 28.75v-17.5z' fill='%23ffce1c' stroke='%23111' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='20' cy='20' r='4' fill='%23111'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="assets/styles.css">
+<link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css?v=d58397674b">
+<link rel="stylesheet" href="assets/styles.css?v=d58397674b">
 </head>
 <body>
 
@@ -20,6 +21,7 @@
   <div class="main">
     <header class="topbar" id="topbar"></header>
     <div class="banner" id="banner" hidden></div>
+    <div class="banner banner-update" id="update-bar" role="status" hidden></div>
     <div class="work" id="view-map">
       <section class="panel" id="panel"></section>
       <div class="mapwrap">
@@ -42,17 +44,19 @@
 
 <noscript><p style="padding:24px;font-family:sans-serif">BUZZ Rank Tracker needs JavaScript to run.</p></noscript>
 
-<script src="assets/vendor/leaflet/leaflet.js"></script>
-<script src="assets/js/core.js"></script>
-<script src="assets/js/i18n.js"></script>
-<script src="assets/js/store.js"></script>
-<script src="assets/js/places.js"></script>
-<script src="assets/js/geo.js"></script>
-<script src="assets/js/scanner.js"></script>
-<script src="assets/js/ui.js"></script>
-<script src="assets/js/charts.js"></script>
-<script src="assets/js/mapview.js"></script>
-<script src="assets/js/dialogs.js"></script>
-<script src="assets/js/app.js"></script>
+<script src="assets/js/version.js?v=d58397674b"></script>
+<script src="assets/vendor/leaflet/leaflet.js?v=d58397674b"></script>
+<script src="assets/js/core.js?v=d58397674b"></script>
+<script src="assets/js/update.js?v=d58397674b"></script>
+<script src="assets/js/i18n.js?v=d58397674b"></script>
+<script src="assets/js/store.js?v=d58397674b"></script>
+<script src="assets/js/places.js?v=d58397674b"></script>
+<script src="assets/js/geo.js?v=d58397674b"></script>
+<script src="assets/js/scanner.js?v=d58397674b"></script>
+<script src="assets/js/ui.js?v=d58397674b"></script>
+<script src="assets/js/charts.js?v=d58397674b"></script>
+<script src="assets/js/mapview.js?v=d58397674b"></script>
+<script src="assets/js/dialogs.js?v=d58397674b"></script>
+<script src="assets/js/app.js?v=d58397674b"></script>
 </body>
 </html>

@@ -34,6 +34,7 @@ with sync_playwright() as pw:
     check("demo data is seeded and drawn", page.locator(".disc-holder").count() == 49 and page.is_visible("#avg-rank"))
     check("the brand font is embedded", page.evaluate("document.fonts.check('700 16px Rubik')"))
     check("data persists in the browser", page.evaluate("BRT.store.isPersistent()"))
+    check("a single file has no server to ask for a newer version, and does not try", page.evaluate("BRT.update.enabled") is False)
     check("test overrides are ignored outside localhost",
           page.evaluate("(() => { window.__BRT_API_BASE__ = 'https://example.invalid'; return BRT.places.apiBase(); })()") == "https://places.googleapis.com/v1")
     # own scripts, styles and fonts must pass the page's security policy (blocked map tiles are the sandbox's network)

@@ -46,13 +46,18 @@ def inline_css(path):
 def main():
     html = read("index.html")
 
-    # stylesheets
+    # The hosted page says which version it is, so an open tab can tell when the
+    # server has a newer one. A single file has no server to ask: leave the tag out
+    # and the app does not look (assets/js/update.js).
+    html, n_version = re.subn(r'<meta name="brt-version" content="[^"]*">\n?', "", html)
+
+    # stylesheets (the "?v=…" on each address only defeats the browser's cache)
     def css_repl(m):
         return "<style>\n%s\n</style>" % inline_css(m.group(1))
-    html, n_css = re.subn(r'<link rel="stylesheet" href="([^"]+)">', css_repl, html)
+    html, n_css = re.subn(r'<link rel="stylesheet" href="([^"?]+)(?:\?[^"]*)?">', css_repl, html)
 
     # scripts: one inline block, so the page's security policy can pin it by hash
-    sources = re.findall(r'<script src="([^"]+)"></script>', html)
+    sources = re.findall(r'<script src="([^"?]+)(?:\?[^"]*)?"></script>', html)
     js = "\n;\n".join(read(src) for src in sources)
     js = js.replace("</script", "<\\/script")
     first = True
@@ -73,8 +78,8 @@ def main():
     html, n_csp = re.subn(r'<meta http-equiv="Content-Security-Policy" content="[^"]*">',
                           lambda m: '<meta http-equiv="Content-Security-Policy" content="%s">' % policy, html)
 
-    if n_css != 2 or len(sources) < 10 or n_csp != 1 or 'src="assets/' in html or 'href="assets/' in html:
-        sys.exit("build failed: unexpected page structure (css=%d scripts=%d csp=%d)" % (n_css, len(sources), n_csp))
+    if n_css != 2 or len(sources) < 10 or n_csp != 1 or n_version != 1 or 'src="assets/' in html or 'href="assets/' in html:
+        sys.exit("build failed: unexpected page structure (css=%d scripts=%d csp=%d version=%d)" % (n_css, len(sources), n_csp, n_version))
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:

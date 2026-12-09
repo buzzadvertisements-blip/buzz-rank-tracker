@@ -199,6 +199,8 @@ bdi, .ltr { unicode-bidi: isolate; }
   padding: 8px 16px; background: var(--yellow-wash); border-bottom: 1px solid #ecd98a; font-size: var(--fs-sm);
 }
 .banner-text { flex: 1; min-width: 200px; }
+/* a newer version of the app is published and the page could not reload by itself */
+.banner-update { background: var(--teal-wash); border-bottom-color: #bfe9eb; }
 
 /* ── Work area: results panel + map ──────────────────────────────────────── */
 .work { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--panel-w) minmax(0, 1fr); }
