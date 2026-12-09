@@ -599,6 +599,17 @@
     return best;
   }
 
+  // Do two scans cover the same ground, the same way? Same centre (to within about ten
+  // metres), grid size, spacing, search radius and depth. Only then can the average rank
+  // of one be set against the other's: 4 around one town and 12 around another is not
+  // an improvement of 8.
+  function sameGrid(a, b) {
+    if (!a || !b || !a.center || !b.center) return false;
+    return a.gridSize === b.gridSize && a.spacingKm === b.spacingKm &&
+      (a.depth || 20) === (b.depth || 20) && (a.radiusM || 0) === (b.radiusM || 0) &&
+      Math.abs(a.center.lat - b.center.lat) < 1e-4 && Math.abs(a.center.lng - b.center.lng) < 1e-4;
+  }
+
   // The version written in assets/js/version.js (by tools/stamp_version.py), read out
   // of that file's text: the copy on the server is fetched as text, never run.
   function parseVersion(text) {
@@ -666,7 +677,7 @@
     extractCid: extractCid, cidOfUri: cidOfUri, parseMapsLink: parseMapsLink,
     marketForPoint: marketForPoint, suggestSpacingKm: suggestSpacingKm,
     areaOfViewport: areaOfViewport, usableArea: usableArea, cleanArea: cleanArea, WIDE_AREA_KM: WIDE_AREA_KM,
-    parseVersion: parseVersion,
+    parseVersion: parseVersion, sameGrid: sameGrid,
     usageDay: usageDay, nextQuotaReset: nextQuotaReset, quotaScope: quotaScope,
     clamp: clamp, round6: round6
   };

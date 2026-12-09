@@ -40,6 +40,8 @@
 
 הדירוג הוא המקום של העסק ברשימה ש‑Places API מחזיר לחיפוש באזור הנקודה. זה קרוב למה שגולש רואה במפות גוגל, אבל לא תמיד זהה: גוגל מתאימה תוצאות אישית, והרשימה כאן אינה כוללת מודעות. עסקים ללא כתובת מוצגת (אזור שירות) נכללים בחיפוש.
 
+המגמה וההשוואה "מול הסריקה הקודמת" מחושבות רק בין סריקות של אותה מילת חיפוש על אותה רשת: אותו מרכז, אותו גודל, אותו מרווח, אותו רדיוס ואותו עומק. דירוג ממוצע סביב עיר אחת לא אומר דבר על הדירוג סביב עיר אחרת.
+
 ### איפה העסק נמצא
 
 לעסק עם כתובת מוצגת גוגל מחזירה את הנקודה המדויקת שלו, והאפליקציה משתמשת בה.
@@ -144,6 +146,8 @@ For a business with a displayed address Google returns its exact point, and the 
 A service area wider than 250 km, a whole country for instance, gets no point: its middle says nothing about the business. The middle of "all of Israel" (426 km) is in the hills south of Hebron. For such a business, and for any other business with no displayed address, its real place can be set once: under "Edit business" type an address or a town name (looked up with OpenStreetMap's search, free), or in the new-scan form choose a centre and click "Keep this centre as the business's location". Otherwise a city is chosen for each scan. Note that the numbers after `@` in a Google Maps address are the middle of the map at that moment, not the business's location; the app never takes them for a business's point.
 
 When several businesses look alike, the most exact way to add one is to paste the full address from the Google Maps address bar: the link carries the business's numeric id, and the app picks the exact business by it. A business Google gives neither a point nor a service area gets a centre chosen per scan (a city, an address or a click on the map), or a lasting location under "Edit business": an address, a town name, or its full Maps link. Short share links do not contain these details.
+
+The trend and the "since the previous scan" figure compare only scans of the same search term over the same grid: same centre, size, spacing, radius and depth. An average rank around one town says nothing about the average around another.
 
 Without a key the app opens in a clearly labelled demo mode. To get real ranks, paste a Google Maps Platform key: a no-card demo key from <https://mapsplatform.google.com/maps-demo-key/> or a standard Cloud key with "Places API (New)" enabled.
 

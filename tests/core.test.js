@@ -340,3 +340,18 @@ test('coordinates pasted the way Google Maps shows them (degrees, minutes, secon
   // plain decimals still work as before
   assert.deepEqual(core.extractLatLng('31.7011549, 34.971243'), { lat: 31.7011549, lng: 34.971243 });
 });
+
+test('two scans are comparable only when they cover the same ground the same way', () => {
+  const a = { center: { lat: 31.701268, lng: 34.971255 }, gridSize: 15, spacingKm: 1.5, radiusM: 1500, depth: 20 };
+  assert.equal(core.sameGrid(a, { ...a }), true);
+  assert.equal(core.sameGrid(a, { ...a, center: { lat: 31.70127, lng: 34.97125 } }), true);    // the same spot, rounded
+  assert.equal(core.sameGrid(a, { ...a, depth: undefined }), true);                             // older scans: depth 20
+  assert.equal(core.sameGrid(a, { ...a, center: { lat: 32.0853, lng: 34.7818 } }), false);      // another town
+  assert.equal(core.sameGrid(a, { ...a, center: { lat: 31.7023, lng: 34.971255 } }), false);    // 115 m away
+  assert.equal(core.sameGrid(a, { ...a, gridSize: 7 }), false);
+  assert.equal(core.sameGrid(a, { ...a, spacingKm: 1 }), false);
+  assert.equal(core.sameGrid(a, { ...a, radiusM: 5000 }), false);
+  assert.equal(core.sameGrid(a, { ...a, depth: 60 }), false);
+  assert.equal(core.sameGrid(a, null), false);
+  assert.equal(core.sameGrid({ gridSize: 7 }, a), false);
+});
