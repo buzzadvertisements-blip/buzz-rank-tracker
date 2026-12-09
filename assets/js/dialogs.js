@@ -93,8 +93,11 @@
     return 'custom';
   }
 
-  // Is the business's point something other than a location of its own?
-  function derived(b) { return b.pointSource === 'link' || b.pointSource === 'area'; }
+  // Is the business's point something other than a location of its own, as Google's
+  // API gives it? 'area': the middle of its service area. 'link': read from its Maps
+  // link. 'manual': given by the person (an address, a place name, coordinates, or a
+  // spot chosen in the new-scan form).
+  function derived(b) { return b.pointSource === 'link' || b.pointSource === 'area' || b.pointSource === 'manual'; }
 
   // opts: { business (when editing), onSaved(business), onDeleted(id) }
   function openBusiness(opts) {
@@ -108,14 +111,15 @@
       keywords: editing ? (editing.keywords || []).slice() : [],
       // picked.lat/lng are the business's own location, as Google's API gave it. A
       // business the API gave none keeps its point apart in "point": the middle of its
-      // service area ('area'), or one read from its Maps link ('link').
+      // service area ('area'), one read from its Maps link ('link'), or the place the
+      // person gave for it ('manual').
       picked: editing && editing.placeId ? {
         id: editing.placeId, name: editing.name, address: editing.address || '',
         lat: derived(editing) ? null : editing.lat, lng: derived(editing) ? null : editing.lng,
         uri: editing.uri || '', type: editing.type || '', sab: !!editing.sab, area: core.cleanArea(editing.area)
       } : null,
       point: editing && derived(editing) && typeof editing.lat === 'number' && typeof editing.lng === 'number'
-        ? { lat: editing.lat, lng: editing.lng, spanKm: editing.spanKm || null, source: editing.pointSource } : null,
+        ? { lat: editing.lat, lng: editing.lng, spanKm: editing.spanKm || null, source: editing.pointSource, label: editing.pointLabel || '' } : null,
       link: null,       // the Maps link the search was made from, if any
       candidates: null
     };
@@ -168,50 +172,88 @@
           drawPick();
         }
 
-        // Shown for a business the API returned without a location of its own.
+        // Shown for a business the API returned without a location of its own (it
+        // shows no address). Google publishes no point for such a business: the app
+        // takes the middle of its service area when that is a region, and otherwise
+        // asks for the business's real place, which only its owner knows.
         function pointBlock(p) {
           var wide = !!p.area && !core.usableArea(p.area);
-          var box = h('div', { class: 'field', id: 'biz-point' }, state.point || wide
+          var box = h('div', { class: 'field', id: 'biz-point' }, state.point
             ? h('span', { class: 'field-label', text: t('biz.point.label') })
             : h('label', { class: 'field-label', for: 'biz-point-q', text: t('biz.point.label') }));
+          state.applyTyped = null;
           if (state.point) {
+            var src = state.point.source;
             box.appendChild(h('div', { class: 'point-set', id: 'biz-point-set' },
-              h('span', null, t(state.point.source === 'area' ? 'biz.point.fromArea' : 'biz.point.from'), ' ',
+              h('span', null, t(src === 'area' ? 'biz.point.fromArea' : (src === 'manual' ? 'biz.point.fromManual' : 'biz.point.from')), ' ',
+                state.point.label ? [h('bdi', { text: state.point.label }), ' · '] : null,
                 h('span', { class: 'num ltr', dir: 'ltr', text: state.point.lat.toFixed(5) + ', ' + state.point.lng.toFixed(5) })),
               h('button', { class: 'link-btn', type: 'button', id: 'biz-point-change', onclick: function () { state.point = null; drawPick(); } }, t('biz.point.change'))));
-            box.appendChild(h('div', { class: 'field-hint', text: t(p.sab ? 'biz.point.sabHint' : 'biz.point.setHint') }));
+            box.appendChild(h('div', { class: 'field-hint', text: t(p.sab && src !== 'manual' ? 'biz.point.sabHint' : 'biz.point.setHint') }));
             return box;
           }
-          // A service area the size of a country has no middle worth scanning around.
+          // A service area the size of a country has no middle worth scanning around: say so first.
           if (wide) {
-            box.appendChild(h('div', { class: 'field-hint', id: 'biz-point-wide', style: { 'margin-top': '0' },
+            box.appendChild(h('div', { class: 'field-hint', id: 'biz-point-wide', style: { 'margin-top': '0', 'margin-bottom': '8px' },
               text: t('biz.point.wide', { n: i18n.fmtNum(Math.round(p.area.spanKm)) }) }));
-            return box;
           }
-          var q = h('input', { class: 'input ltr', id: 'biz-point-q', type: 'text', dir: 'ltr', maxlength: '2000', placeholder: t('biz.point.ph') });
+          var q = h('input', { class: 'input', id: 'biz-point-q', type: 'text', dir: 'auto', maxlength: '2000', placeholder: t(wide ? 'biz.point.phWide' : 'biz.point.ph') });
+          var go = h('button', { class: 'btn', type: 'button', id: 'biz-point-go' }, t('biz.point.go'));
           var err = h('div', { class: 'field-error', id: 'biz-point-error', hidden: true });
+          var found = h('ul', { class: 'geo-results', id: 'biz-point-results', hidden: true });
           function fail(text) { err.textContent = text; err.hidden = false; }
-          function apply() {
+          function setManual(row, after) {
+            state.point = { lat: row.lat, lng: row.lng, spanKm: null, source: 'manual', label: row.named ? row.label : '' };
+            drawPick();
+            if (after) after();
+          }
+          // after: what to do once the point is set (Save uses it for a place typed but not yet looked up)
+          function apply(after) {
             var text = q.value.trim();
-            if (!text) return;
-            err.hidden = true;
+            if (!text || go.disabled) return;
+            err.hidden = true; found.hidden = true; ui.clear(found);
             if (SHORT_LINK.test(text)) { fail(t('biz.shortlink')); return; }
             var link = core.parseMapsLink(text);
-            var pt = link.isLink ? link.point : core.extractLatLng(text);
-            if (!pt) { fail(t('biz.point.bad')); return; }
-            var cid = core.cidOfUri(p.uri);
-            if (link.cid && cid && link.cid !== cid) { fail(t('biz.point.other')); return; }
-            state.point = { lat: pt.lat, lng: pt.lng, spanKm: link.spanKm, source: 'link' };
-            drawPick();
+            if (link.isLink) {
+              // A Maps link: the business's own point in it (never just where the map was looking).
+              if (!link.point) { fail(t('biz.point.bad')); return; }
+              var cid = core.cidOfUri(p.uri);
+              if (link.cid && cid && link.cid !== cid) { fail(t('biz.point.other')); return; }
+              // For a business with no address, the point in its link is the middle of its
+              // service area as Google Maps draws it: for a country-wide area, nowhere near the business.
+              if (wide) { fail(t('biz.point.middle')); return; }
+              state.point = { lat: link.point.lat, lng: link.point.lng, spanKm: link.spanKm, source: 'link' };
+              drawPick();
+              if (after) after();
+              return;
+            }
+            var typed = core.extractLatLng(text);
+            if (typed) { setManual({ lat: typed.lat, lng: typed.lng, label: '', named: false }, after); return; }
+            // An address or a place name: look it up (OpenStreetMap's search, free).
+            go.disabled = true; go.textContent = t('biz.search.busy');
+            function done() { go.disabled = false; go.textContent = t('biz.point.go'); }
+            geo.search(text, i18n.getLang()).then(function (rows) {
+              if (api.closed || state.picked !== p) return;   // the dialog moved on while the search was out
+              done();
+              if (!rows.length) { fail(t('biz.point.none')); return; }
+              if (rows.length === 1) { setManual({ lat: rows[0].lat, lng: rows[0].lng, label: rows[0].label, named: true }, after); return; }
+              ui.mount(found, rows.map(function (r) {
+                return h('li', null, h('button', { type: 'button', onclick: function () { setManual({ lat: r.lat, lng: r.lng, label: r.label, named: true }); } }, h('bdi', { text: r.label })));
+              }));
+              found.hidden = false;
+            }, function () { if (api.closed || state.picked !== p) return; done(); fail(t('biz.point.none')); });
           }
+          go.addEventListener('click', function () { apply(); });
           q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
-          box.appendChild(h('div', { class: 'row' }, q, h('button', { class: 'btn', type: 'button', id: 'biz-point-go', onclick: apply }, t('biz.point.go'))));
+          state.applyTyped = function (after) { if (q.value.trim()) { apply(after); return true; } return false; };
+          box.appendChild(h('div', { class: 'row' }, q, go));
+          box.appendChild(found);
           box.appendChild(err);
-          // The point was replaced by hand: the middle of the service area is one click back.
           if (core.usableArea(p.area)) {
-            box.appendChild(h('div', { class: 'field-hint' }, h('button', { class: 'link-btn', type: 'button', id: 'biz-point-area',
+            // The point was taken away by hand: the middle of the service area is one click back.
+            box.appendChild(h('div', { class: 'field-hint' }, t('biz.point.typeHint'), ' ', h('button', { class: 'link-btn', type: 'button', id: 'biz-point-area',
               onclick: function () { state.point = areaPoint(p); drawPick(); } }, t('biz.point.useArea'))));
-          } else {
+          } else if (!wide) {
             box.appendChild(h('div', { class: 'field-hint', text: t('biz.point.hint') }));
           }
           return box;
@@ -349,6 +391,9 @@
           if (googleMode) {
             if (!state.picked) { setMsg(msg, 'err', t('biz.needPick')); return; }
             var p = state.picked;
+            // A place typed for the business but not yet looked up: look it up, then save.
+            // (Several matches, or none: the field says so and waits for a choice.)
+            if (typeof p.lat !== 'number' && !state.point && state.applyTyped && state.applyTyped(save)) return;
             saveBtn.disabled = true;
             store.getAll('businesses').then(function (all) {
               if (all.some(function (b) { return b.placeId === p.id && b.id !== base.id; })) {
@@ -363,6 +408,10 @@
               base.lat = pt ? pt.lat : null; base.lng = pt ? pt.lng : null;
               base.pointSource = own ? 'google' : (pt ? (pt.source || 'link') : '');
               base.spanKm = !own && pt && pt.spanKm ? pt.spanKm : null;
+              // the name of the place a person gave for the business, to show it again
+              base.pointLabel = !own && pt && pt.source === 'manual' && pt.label ? String(pt.label).slice(0, 200) : '';
+              // when the point was given or moved: the next scan opens around a point newer than the last scan
+              if (pt && (!editing || editing.lat !== base.lat || editing.lng !== base.lng)) base.pointAt = new Date().toISOString();
               // A result of a search made now already says whether Google gives an area.
               var fresh = typeof p.fetchedAt === 'number';
               base.area = core.cleanArea(p.area);

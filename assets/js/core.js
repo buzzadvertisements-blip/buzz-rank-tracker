@@ -440,14 +440,42 @@
     return { lat: lat, lng: lng };
   }
 
+  // A point written in degrees, minutes and seconds, the way Google Maps shows one:
+  //   31°42'04.2"N 34°58'16.5"E   (also 31°42.07'N…, 31.7011°N…, or with N and E in front)
+  // The text has to be the two coordinates and nothing else.
+  var DMS_NUM = '(\\d{1,3}(?:\\.\\d+)?)\\s*°\\s*(?:(\\d{1,2}(?:\\.\\d+)?)\\s*[\'′’]\\s*)?(?:(\\d{1,2}(?:\\.\\d+)?)\\s*(?:"|″|”|\'\')\\s*)?';
+  var DMS_AFTER = new RegExp(DMS_NUM + '([NSEW])', 'gi');           // 31°42'04.2"N
+  var DMS_BEFORE = new RegExp('([NSEW])\\s*' + DMS_NUM, 'gi');     // N 31°42'04.2"
+  function parseDms(text) {
+    var s = String(text || '').trim();
+    if (s.indexOf('°') < 0 || s.length > 80) return null;
+    var lat = null, lng = null, bad = false;
+    function take(letter, deg, min, sec) {
+      var m = min ? parseFloat(min) : 0, sc = sec ? parseFloat(sec) : 0;
+      if (m >= 60 || sc >= 60) { bad = true; return ''; }
+      var v = Math.round((parseFloat(deg) + m / 60 + sc / 3600) * 1e7) / 1e7;
+      letter = letter.toUpperCase();
+      if (letter === 'S' || letter === 'W') v = -v;
+      if (letter === 'N' || letter === 'S') { if (lat !== null) bad = true; lat = v; }
+      else { if (lng !== null) bad = true; lng = v; }
+      return '';
+    }
+    var rest = /^[NSEW]/i.test(s)
+      ? s.replace(DMS_BEFORE, function (all, letter, deg, min, sec) { return take(letter, deg, min, sec); })
+      : s.replace(DMS_AFTER, function (all, deg, min, sec, letter) { return take(letter, deg, min, sec); });
+    if (bad || lat === null || lng === null || /[^\s,;]/.test(rest)) return null;
+    return latLng(lat, lng);
+  }
+
   // Coordinates in a text: a Maps link's own point for the business (!3d…!4d…),
-  // else the middle of the link's map view (@lat,lng), else "lat,lng" typed by hand.
+  // else the middle of the link's map view (@lat,lng), else coordinates typed or
+  // pasted by hand: "lat,lng", or degrees-minutes-seconds as Google Maps shows them.
   function extractLatLng(text) {
     var s = String(text || '').trim();
     var m = s.match(/!3d(-?\d{1,2}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/) ||
       s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/) ||
       s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
-    return m ? latLng(m[1], m[2]) : null;
+    return m ? latLng(m[1], m[2]) : parseDms(s);
   }
 
   // Business name inside a full Maps link (…/maps/place/<name>/…).
@@ -548,9 +576,11 @@
     if (!(spanKm > 0)) return null;
     return { lat: round6(lat), lng: round6(lng), spanKm: Math.round(spanKm * 10) / 10 };
   }
-  // A service area wider than this (a large country, a continent) has no middle worth
-  // scanning around: the middle of the United States' is in the Pacific Ocean.
-  var WIDE_AREA_KM = 500;
+  // A service area wider than this (a whole country, a large state) has no middle worth
+  // scanning around. The middle of Israel's, 426 km long, is in the hills south of
+  // Hebron; the middle of the United States' is in the Pacific Ocean. A metropolitan
+  // area or a region (Denver's is 128 km, central Israel's 180 km) stays below it.
+  var WIDE_AREA_KM = 250;
   function usableArea(area) { return !!area && isNum(area.lat) && isNum(area.lng) && area.spanKm > 0 && area.spanKm <= WIDE_AREA_KM; }
   // An area as kept with a business or a place, or null when it is not one.
   function cleanArea(a) {
@@ -567,6 +597,13 @@
     var best = null;
     (options || []).forEach(function (o) { if (o > 1 && o <= fit && (best === null || o > best)) best = o; });
     return best;
+  }
+
+  // The version written in assets/js/version.js (by tools/stamp_version.py), read out
+  // of that file's text: the copy on the server is fetched as text, never run.
+  function parseVersion(text) {
+    var m = String(text || '').match(/\bVERSION\s*=\s*'([0-9a-z][0-9a-z._-]{0,39})'/i);
+    return m ? m[1] : '';
   }
 
   // ── Checking records that come from a backup file ───────────────────────────
@@ -629,6 +666,7 @@
     extractCid: extractCid, cidOfUri: cidOfUri, parseMapsLink: parseMapsLink,
     marketForPoint: marketForPoint, suggestSpacingKm: suggestSpacingKm,
     areaOfViewport: areaOfViewport, usableArea: usableArea, cleanArea: cleanArea, WIDE_AREA_KM: WIDE_AREA_KM,
+    parseVersion: parseVersion,
     usageDay: usageDay, nextQuotaReset: nextQuotaReset, quotaScope: quotaScope,
     clamp: clamp, round6: round6
   };

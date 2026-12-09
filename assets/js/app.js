@@ -6,7 +6,7 @@
   'use strict';
   var BRT = window.BRT = window.BRT || {};
   var core = BRT.core, i18n = BRT.i18n, store = BRT.store, scanner = BRT.scanner,
-    ui = BRT.ui, mapview = BRT.mapview, charts = BRT.charts, dialogs = BRT.dialogs, geo = BRT.geo;
+    ui = BRT.ui, mapview = BRT.mapview, charts = BRT.charts, dialogs = BRT.dialogs, geo = BRT.geo, update = BRT.update;
   var h = ui.h, t = i18n.t;
 
   var GRID_SIZES = [3, 5, 7, 9, 11, 13, 15];
@@ -21,7 +21,8 @@
     pointIdx: null, ghostIdx: null,
     draft: null,          // the new-scan form, when open
     phase: null,
-    shareOpen: false
+    shareOpen: false,
+    updateBar: false      // a newer version is published and the page could not reload by itself
   };
 
   function $(id) { return document.getElementById(id); }
@@ -45,9 +46,12 @@
   // Google returns no map point for a business that shows no address (most
   // service-area businesses), so "the business location" is not always a place.
   function hasPoint(b) { return !!b && typeof b.lat === 'number' && typeof b.lng === 'number'; }
-  // What the business's point is called. A business that shows no address has no
-  // location of its own: its point is the middle of its service area.
-  function pointName(b) { return b && b.sab && b.pointSource !== 'google' ? t('scan.center.area') : t('scan.center.biz'); }
+  // A business that shows no address has no location of its own on Google. Unless a
+  // person gave its real place by hand, its point is the middle of its service area:
+  // from Google's API, or from its Maps link, which shows the same point.
+  function isAreaPoint(b) { return !!b && !!b.sab && (b.pointSource === 'area' || b.pointSource === 'link'); }
+  // What the business's point is called.
+  function pointName(b) { return isAreaPoint(b) ? t('scan.center.area') : t('scan.center.biz'); }
   // The business's service area, when it is too wide to have a middle worth scanning around.
   function wideArea(b) { return b && b.area && !core.usableArea(b.area) ? b.area : null; }
   // Where a scan's grid was centred, wrapped so it reads correctly inside right-to-left text.
@@ -298,6 +302,19 @@
         } }, s.uiLang === 'he' ? 'English' : 'עברית')));
   }
 
+  // Under the business's name: its address. A business that shows none has no address
+  // to print, so the line says where the app takes it to be, or that it has no point yet.
+  function pointLine(b) {
+    if (b.address || b.demo || !b.placeId) return h('bdi', { text: b.address || '' });
+    if (!hasPoint(b)) {
+      return [t('top.point.none'), ' ',
+        h('button', { class: 'link-btn', type: 'button', id: 'top-set-point', onclick: function () { editBusiness(b); } }, t('top.point.set'))];
+    }
+    if (isAreaPoint(b)) return t('top.point.area');
+    if (b.pointSource === 'manual') return h('bdi', { text: t('top.point.manual', { label: b.pointLabel || (b.lat.toFixed(5) + ', ' + b.lng.toFixed(5)) }) });
+    return '';
+  }
+
   function renderTop() {
     var el = $('topbar'); if (!el) return;
     var b = biz();
@@ -314,7 +331,7 @@
           h('span', { class: 'name' }, h('bdi', { text: b.name })),
           b.demo ? h('span', { class: 'tag', text: t('badge.demo') }) : null,
           b.sab ? h('span', { class: 'tag tag-plain', text: t('biz.sab') }) : null),
-        h('div', { class: 'topbar-sub' }, h('bdi', { text: b.address || '' }))),
+        h('div', { class: 'topbar-sub', id: 'topbar-sub' }, pointLine(b))),
       h('button', { class: 'btn btn-icon btn-quiet', type: 'button', id: 'edit-biz', 'aria-label': t('top.edit'), title: t('top.edit'),
         onclick: function () { editBusiness(b); } }, ui.icon('edit')),
       h('button', { class: 'btn btn-primary', type: 'button', id: 'new-scan', onclick: function () { openDraft(b); } }, ui.icon('plus'), t('top.newScan')));
@@ -675,7 +692,10 @@
     var point = hasPoint(b);
     var recent = (b.centers || [])[0];
     var center;
-    if (last) center = { lat: last.center.lat, lng: last.center.lng, label: last.center.label, isBiz: false };
+    // A point given to the business after its last scan: the next scan opens around it,
+    // not around wherever the last one happened to be.
+    var moved = point && last && b.pointAt && String(b.pointAt) > String(last.createdAt);
+    if (last && !moved) center = { lat: last.center.lat, lng: last.center.lng, label: last.center.label, isBiz: false };
     else if (point) center = { lat: b.lat, lng: b.lng, label: '', isBiz: true };
     else if (recent) center = { lat: recent.lat, lng: recent.lng, label: recent.label, isBiz: false };
     else center = null; // no point on the map and nothing chosen before: the person picks one
@@ -793,7 +813,7 @@
         h('span', { class: 'field-label', id: 'center-label', text: t('scan.center') }),
         !c0 ? h('div', { class: 'msg msg-info', id: 'center-needed', style: { 'margin-top': '0' } },
           wideArea(b) ? t('scan.center.wide', { n: i18n.fmtNum(Math.round(b.area.spanKm)) }) : t('scan.center.needed'), ' ',
-          b.placeId && !wideArea(b) ? h('button', { class: 'link-btn', type: 'button', id: 'set-biz-point', onclick: function () { setBusinessPoint(b); } }, t('scan.center.setPoint')) : null) : null,
+          b.placeId ? h('button', { class: 'link-btn', type: 'button', id: 'set-biz-point', onclick: function () { setBusinessPoint(b); } }, t('scan.center.setPoint')) : null) : null,
         h('div', { class: 'chips', role: 'group', 'aria-labelledby': 'center-label' },
           point ? h('button', { class: 'chip chip-btn', type: 'button', id: 'center-biz', 'aria-pressed': c0 && c0.isBiz ? 'true' : 'false',
             onclick: function () { setCenter({ lat: b.lat, lng: b.lng, label: '', isBiz: true }); } }, pointName(b)) : null,
@@ -810,7 +830,10 @@
           return h('li', null, h('button', { type: 'button', onclick: function () { setCenter({ lat: r.lat, lng: r.lng, label: r.label, isBiz: false }); } }, h('bdi', { text: r.label })));
         })) : null,
         d.geoMsg ? h('div', { class: 'field-error', text: d.geoMsg }) : null,
-        c0 && b.sab && c0.isBiz ? h('div', { class: 'field-hint', id: 'sab-hint', text: t('scan.center.sab') }) : null,
+        c0 && c0.isBiz && isAreaPoint(b) ? h('div', { class: 'field-hint', id: 'sab-hint', text: t('scan.center.sab') }) : null,
+        // The business has no point of its own yet: the centre chosen here can become it.
+        !point && b.placeId && c0 && !c0.isBiz ? h('div', { class: 'field-hint', id: 'keep-point' }, t('scan.center.noPoint'), ' ',
+          h('button', { class: 'link-btn', type: 'button', id: 'keep-biz-point', onclick: function () { keepAsBusinessPoint(b, c0); } }, t('scan.center.keep'))) : null,
         c0 ? h('div', { class: 'field-hint', text: t('scan.center.drag') }) : null),
 
       h('div', { class: 'row-2' },
@@ -1032,8 +1055,25 @@
     dialogs.openBusiness({ onSaved: function (b) { loadAll().then(function () { return selectBusiness(b.id); }).then(function () { openDraft(bizById(b.id)); }); } });
   }
 
-  // From the new-scan form of a business with no point on the map: set the point
-  // (from the business's Maps link) and come back to the form.
+  // From the new-scan form of a business with no point on the map: keep the centre
+  // chosen there (a city, an address, a spot on the map) as the business's own point.
+  function keepAsBusinessPoint(b, c) {
+    return store.get('businesses', b.id).then(function (cur) {
+      if (!cur || hasPoint(cur)) return;
+      cur.lat = c.lat; cur.lng = c.lng; cur.pointSource = 'manual'; cur.spanKm = null; cur.pointAt = new Date().toISOString();
+      cur.pointLabel = c.label && c.label !== t('scan.center.custom') ? String(c.label).slice(0, 200) : '';
+      return store.put('businesses', cur).then(function () {
+        S.businesses = S.businesses.map(function (x) { return x.id === cur.id ? cur : x; });
+        if (S.draft && S.draft.bizId === cur.id && S.draft.center) { S.draft.center.isBiz = true; S.draft.center.label = ''; }
+        renderTop();
+        if (S.view === 'map') { renderPanel(); drawMap(false); }
+        ui.toast(t('scan.center.kept'));
+      });
+    });
+  }
+
+  // From the same form: open the business itself to give its point (an address, a
+  // place name, its Maps link) and come back to the form.
   function setBusinessPoint(b) {
     dialogs.openBusiness({
       business: b,
@@ -1087,7 +1127,7 @@
 
   // ── Render everything ───────────────────────────────────────────────────────
   function renderAll(fit) {
-    renderSide(); renderTop(); renderBanner();
+    renderSide(); renderTop(); renderBanner(); renderUpdateBar();
     $('view-map').hidden = S.view !== 'map';
     $('view-scans').hidden = S.view !== 'scans';
     if (S.view === 'map') {
@@ -1108,7 +1148,7 @@
   }
 
   function onScanEvent(evt) {
-    if (evt.type === 'idle') { S.phase = null; renderProgress(); return; }
+    if (evt.type === 'idle') { S.phase = null; renderProgress(); catchUp(false); return; }
     var i = -1;
     S.scans.forEach(function (s, k) { if (s.id === evt.scan.id) i = k; });
     if (i >= 0) S.scans[i] = evt.scan; else S.scans.push(evt.scan);
@@ -1209,8 +1249,79 @@
       h('a', { class: 'btn btn-primary', href: location.pathname }, t('rep.open'))), document.body.firstChild);
   }
 
+  // ── Staying on the published version ────────────────────────────────────────
+  // A tab left open keeps running the files it loaded (update.js). When the server
+  // has a newer version the page reloads by itself, but only when nothing would be
+  // lost and it will not be felt: on opening, on coming back to the tab, or while the
+  // tab is hidden. Otherwise a bar offers the reload.
+  var VIEW_KEY = 'brt.view';
+  var shown = false;   // the app has drawn its first screen (or has given up trying)
+  // Nothing is running, half-typed or open: a reload now loses nothing.
+  function quiet() { return shown && !scanner.isBusy() && !S.draft && !S.shareOpen && !document.querySelector('#modal-root .modal-back'); }
+
+  // What was on screen, kept across the reload (same tab only, and only for a moment).
+  function saveView() {
+    try {
+      sessionStorage.setItem(VIEW_KEY, JSON.stringify({ at: Date.now(), bizId: S.bizId, scanId: S.scanId, view: S.view, tab: S.tab }));
+    } catch (e) { /* storage is off: the app opens on its first business */ }
+  }
+  function takeView() {
+    try {
+      var v = JSON.parse(sessionStorage.getItem(VIEW_KEY) || 'null');
+      sessionStorage.removeItem(VIEW_KEY);
+      return v && typeof v === 'object' && Date.now() - v.at < 60000 ? v : null;
+    } catch (e) { return null; }
+  }
+  function openFirstScreen() {
+    var v = takeView();
+    var b = v && bizById(v.bizId);
+    if (!b) return selectBusiness(S.businesses[0] ? S.businesses[0].id : null);
+    var sc = scanById(v.scanId);
+    return selectBusiness(b.id, sc && sc.businessId === b.id ? sc.id : null).then(function () {
+      if (v.view === 'scans') S.view = 'scans';
+      if (['competitors', 'points'].indexOf(v.tab) >= 0 && scan()) S.tab = v.tab;
+      if (S.view !== 'map' || S.tab !== 'summary') renderAll(true);
+    });
+  }
+
+  function renderUpdateBar() {
+    var el = $('update-bar'); if (!el) return;
+    if (!S.updateBar) { el.hidden = true; return; }
+    ui.mount(el,
+      h('span', { class: 'banner-text', text: t('update.ready') }),
+      h('button', { class: 'btn btn-sm btn-primary', type: 'button', id: 'update-now', onclick: function () {
+        if (scanner.isBusy()) { ui.toast(t('update.busy'), 5000); return; }
+        saveView(); update.reload();
+      } }, ui.icon('refresh'), t('update.reload')));
+    el.hidden = false;
+  }
+
+  // unfelt: a reload now would not interrupt anyone (the tab was just opened or returned to).
+  function catchUp(unfelt) {
+    if (!update || !update.enabled || !shown) return;   // while the app is still starting, it waits
+    var bar = false;
+    if (update.behind()) {
+      if (quiet() && update.mayReload() && (unfelt || document.hidden)) { saveView(); update.reload(); return; }
+      bar = true;
+    }
+    if (bar !== S.updateBar) { S.updateBar = bar; renderUpdateBar(); if (S.view === 'map') mapview.invalidate(); }
+  }
+
+  function watchVersion() {
+    if (!update || !update.enabled) return;
+    function look(unfelt) { return update.check().then(function () { catchUp(unfelt); }); }
+    update.check(true).then(function () { catchUp(true); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) catchUp(true);   // leaving the tab: take a version already known to be newer
+      else look(true);                      // coming back to it
+    });
+    window.addEventListener('focus', function () { look(true); });
+    setInterval(function () { look(false); }, update.EVERY_MS);
+  }
+
   // ── Start ───────────────────────────────────────────────────────────────────
   function init() {
+    if (update && update.reloading()) return;   // the page is already on its way to a newer version
     var settings = store.getSettings();
     i18n.setLang(settings.uiLang);
     document.documentElement.lang = i18n.getLang();
@@ -1222,6 +1333,8 @@
       var m = location.hash.match(/^#r=([zj][A-Za-z0-9_-]+)$/);
       if (m) core.decodeReport(m[1]).then(renderReport, renderReportError);
       else renderReportError();
+      shown = true;     // a report holds nothing to lose: it simply reloads on a newer version
+      watchVersion();
       return;
     }
 
@@ -1232,6 +1345,7 @@
     });
     window.addEventListener('resize', function () { mapview.invalidate(); });
     scanner.on(onScanEvent);
+    watchVersion();
 
     store.open()
       .then(function () { return scanner.recover(); })
@@ -1239,12 +1353,14 @@
       .then(function () {
         if (!S.businesses.length && !S.scans.length && !store.isSeeded()) return seedDemo().then(loadAll);
       })
-      .then(function () { return selectBusiness(S.businesses[0] ? S.businesses[0].id : null); })
-      .then(function () { document.documentElement.setAttribute('data-ready', '1'); })
+      .then(openFirstScreen)
+      .then(function () { shown = true; document.documentElement.setAttribute('data-ready', '1'); })
       .catch(function (e) {
         console.error(e);
         ui.toast(t('err.unknown', { msg: String(e && e.message || e) }), 8000);
-      });
+        shown = true;   // if a newer version is published, it is the likeliest cure
+      })
+      .then(function () { catchUp(true); });   // a newer version found while the app was starting
   }
 
   BRT.app = { state: S, init: init };
